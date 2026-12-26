@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 01:53:41 +0100
+Subject: [PATCH] drm/msm/dsi: drop the bootloader's errors at the first
+ power-on
+
+The bootloader leaves a FIFO underflow in the DSI controller's status. The
+host reported it as soon as its interrupt was on, and dsi_err_worker()
+answered with a controller reset: it reads DSI_CTRL, waits 20 ms and writes
+the value back. msm_dsi_host_enable() turns the command mode on in those
+20 ms when the timing is bad, and the worker turned it off again: DSI_CTRL
+read 0x1f1 for 0x1f5. The panel reported an error in what it had received,
+and no frame reached it until the next restart.
+
+On the Fairphone 5 that was 2 starts of 28, while the underflow was
+reported at every start and never when the screen was turned off and on.
+
+A host that takes over a video stream already drops these errors. Do so at
+every power-on.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/dsi/dsi_host.c | 26 ++++++++++++++++++--------
+ 1 file changed, 18 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_host.c
+index a2c5873b0..2019040ae 100644
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
+@@ -2791,6 +2791,22 @@ static void msm_dsi_sfpb_config(struct msm_dsi_host *msm_host, bool enable)
+ 			SFPB_GPREG_MASTER_PORT_EN(en));
+ }
+ 
++/*
++ * What the bootloader left unread is not this host's error. Reported once the
++ * interrupt is on, it has dsi_err_worker() reset the controller, and write back
++ * the DSI_CTRL from before, while the panel is sent its first commands.
++ */
++static void dsi_drop_boot_errors(struct msm_dsi_host *msm_host)
++{
++	dsi_clk_status(msm_host);
++	dsi_fifo_status(msm_host);
++	dsi_ack_err_status(msm_host);
++	dsi_timeout_status(msm_host);
++	dsi_status(msm_host);
++	dsi_dln0_phy_err(msm_host);
++	msm_host->err_work_state = 0;
++}
++
+ /*
+  * The link runs the bootloader's video stream and goes on running it: of the
+  * controller's setup only what commands and error reports need is written.
+@@ -2803,14 +2819,7 @@ static void dsi_ctrl_take_over(struct msm_dsi_host *msm_host)
+ 			DSI_CMD_DMA_CTRL_LOW_POWER);
+ 	dsi_write(msm_host, REG_DSI_TRIG_CTRL, dsi_trig_ctrl(msm_host));
+ 
+-	/* What the bootloader left unread is not this host's error. */
+-	dsi_clk_status(msm_host);
+-	dsi_fifo_status(msm_host);
+-	dsi_ack_err_status(msm_host);
+-	dsi_timeout_status(msm_host);
+-	dsi_status(msm_host);
+-	dsi_dln0_phy_err(msm_host);
+-	msm_host->err_work_state = 0;
++	dsi_drop_boot_errors(msm_host);
+ 
+ 	/* allow only ack-err-status to generate interrupt */
+ 	dsi_write(msm_host, REG_DSI_ERR_INT_MASK0, 0x13ff3fe0);
+@@ -2874,6 +2883,7 @@ int msm_dsi_host_power_on(struct mipi_dsi_host *host,
+ 		} else {
+ 			dsi_sw_reset(msm_host);
+ 		}
++		dsi_drop_boot_errors(msm_host);
+ 		dsi_ctrl_enable(msm_host, phy_shared_timings, phy);
+ 	}
+ 

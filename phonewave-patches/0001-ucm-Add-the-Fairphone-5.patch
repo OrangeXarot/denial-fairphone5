@@ -1,0 +1,259 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 04:53:08 +0100
+Subject: [PATCH] ucm: Add the Fairphone 5
+
+Two AW88261 amplifiers on the quinary MI2S and the WCD9385's microphones,
+routed as Fairphone's mixer paths do. Levels are the Moto G42's. Speakers
+and microphones were tested on the phone, calls were not.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../Qualcomm/qcm6490/Fairphone-5/HiFi.conf    |  98 +++++++++++++++
+ .../qcm6490/Fairphone-5/VoiceCall.conf        | 112 ++++++++++++++++++
+ .../ucm/ucm2/conf.d/qcm6490/Fairphone 5.conf  |  11 ++
+ 3 files changed, 221 insertions(+)
+ create mode 100644 services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/HiFi.conf
+ create mode 100644 services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf
+ create mode 100644 services/audio/ucm/ucm2/conf.d/qcm6490/Fairphone 5.conf
+
+diff --git a/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/HiFi.conf b/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/HiFi.conf
+new file mode 100644
+index 0000000..185801c
+--- /dev/null
++++ b/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/HiFi.conf
+@@ -0,0 +1,98 @@
++# Fairphone 5: two AW88261 amplifiers on the quinary MI2S. Left (0x34) is the
++# top speaker, which is also the earpiece; right (0x35) the bottom one.
++# The mics are on the WCD9385, as stock's mixer_paths: AMIC1/ADC1 for a
++# handset call, AMIC3/ADC2 (INP3) its second mic, AMIC4/ADC3 (INP4) for the
++# loudspeaker. They reach MultiMedia3 through the TX macro's DEC0. The TX
++# macro names ADC3's input SWR_DMIC0.
++# Not tested on a phone yet: levels are the Moto G42's, which has the same
++# amplifiers.
++# The verb sets the routes, because an unrouted front end fails to open. The
++# mics' SoundWire ports are always on: the codec takes them when a stream
++# starts, and a mic switched to during a call would record silence.
++
++SectionVerb {
++	EnableSequence [
++		cset "name='VoiceMMode1 RX Mute' 1"
++		cset "name='QUIN_MI2S_RX Audio Mixer MultiMedia1' 1"
++		cset "name='MultiMedia3 Mixer TX_CODEC_DMA_TX_3' 1"
++		cset "name='QUIN_MI2S_RX Voice Mixer VoiceMMode1' 1"
++		cset "name='VoiceMMode1 Capture Mixer TX_CODEC_DMA_TX_3' 1"
++		cset "name='TX DEC0 MUX' SWR_MIC"
++		cset "name='TX_AIF1_CAP Mixer DEC0' 1"
++		cset "name='TX_DEC0 Volume' 84"
++		cset "name='HDR12 MUX' NO_HDR12"
++		cset "name='HDR34 MUX' NO_HDR34"
++		cset "name='TX0 MODE' ADC_NORMAL"
++		cset "name='TX1 MODE' ADC_NORMAL"
++		cset "name='TX2 MODE' ADC_NORMAL"
++		cset "name='ADC1 Volume' 12"
++		cset "name='ADC1_MIXER Switch' 1"
++		cset "name='ADC1 Switch' 1"
++		cset "name='ADC2 MUX' INP3"
++		cset "name='ADC2 Volume' 12"
++		cset "name='ADC2_MIXER Switch' 1"
++		cset "name='ADC2 Switch' 1"
++		cset "name='ADC3 MUX' INP4"
++		cset "name='ADC3 Volume' 12"
++		cset "name='ADC3_MIXER Switch' 1"
++		cset "name='ADC3 Switch' 1"
++	]
++
++	Value {
++		TQ "HiFi"
++	}
++}
++
++SectionDevice."Speaker" {
++	Comment "Speakers"
++
++	EnableSequence [
++		cset "name='Amplifier L Profile Set' Music"
++		cset "name='Amplifier R Profile Set' Music"
++		# 0.25 dB steps, 360 = 0 dB (the amps' maximum): -15 dB
++		cset "name='Amplifier L PCM Playback Volume' 300"
++		cset "name='Amplifier R PCM Playback Volume' 300"
++	]
++
++	Value {
++		PlaybackPriority 200
++		PlaybackPCM "hw:${CardId},0"
++		PlaybackChannels 2
++	}
++}
++
++SectionDevice."Mic1" {
++	Comment "Handset Microphone"
++
++	ConflictingDevice [
++		"Mic2"
++	]
++
++	EnableSequence [
++		cset "name='TX SMIC MUX0' ADC0"
++	]
++
++	Value {
++		CapturePriority 200
++		CapturePCM "hw:${CardId},2"
++		CaptureChannels 1
++	}
++}
++
++SectionDevice."Mic2" {
++	Comment "Loudspeaker Microphone"
++
++	ConflictingDevice [
++		"Mic1"
++	]
++
++	EnableSequence [
++		cset "name='TX SMIC MUX0' SWR_DMIC0"
++	]
++
++	Value {
++		CapturePriority 100
++		CapturePCM "hw:${CardId},2"
++		CaptureChannels 1
++	}
++}
+diff --git a/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf b/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf
+new file mode 100644
+index 0000000..f2c1a03
+--- /dev/null
++++ b/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf
+@@ -0,0 +1,112 @@
++# Calls, selected by callaudio. See HiFi.conf for the hardware and why both
++# verbs set the same routes.
++# The call does not go through the audio server: callaudio holds VoiceMMode1
++# (CallPCM) open while a call runs, and the DSP carries the speech. Mute and
++# volume are the call's own (CaptureSwitch, PlaybackVolume).
++# The received side is muted while the amplifiers change.
++# Each output comes with the mic stock uses for it: earpiece with AMIC1,
++# loudspeaker with AMIC4.
++# Not tested on a phone yet: levels are the Moto G42's.
++
++SectionVerb {
++	EnableSequence [
++		cset "name='VoiceMMode1 RX Mute' 1"
++		cset "name='QUIN_MI2S_RX Audio Mixer MultiMedia1' 1"
++		cset "name='MultiMedia3 Mixer TX_CODEC_DMA_TX_3' 1"
++		cset "name='QUIN_MI2S_RX Voice Mixer VoiceMMode1' 1"
++		cset "name='VoiceMMode1 Capture Mixer TX_CODEC_DMA_TX_3' 1"
++		cset "name='TX DEC0 MUX' SWR_MIC"
++		cset "name='TX_AIF1_CAP Mixer DEC0' 1"
++		cset "name='TX_DEC0 Volume' 84"
++		cset "name='HDR12 MUX' NO_HDR12"
++		cset "name='HDR34 MUX' NO_HDR34"
++		cset "name='TX0 MODE' ADC_NORMAL"
++		cset "name='TX1 MODE' ADC_NORMAL"
++		cset "name='TX2 MODE' ADC_NORMAL"
++		cset "name='ADC1 Volume' 12"
++		cset "name='ADC1_MIXER Switch' 1"
++		cset "name='ADC1 Switch' 1"
++		cset "name='ADC2 MUX' INP3"
++		cset "name='ADC2 Volume' 12"
++		cset "name='ADC2_MIXER Switch' 1"
++		cset "name='ADC2 Switch' 1"
++		cset "name='ADC3 MUX' INP4"
++		cset "name='ADC3 Volume' 12"
++		cset "name='ADC3_MIXER Switch' 1"
++		cset "name='ADC3 Switch' 1"
++	]
++
++	Value {
++		TQ "Voice"
++		CallPCM "hw:${CardId},3"
++	}
++}
++
++SectionDevice."Earpiece" {
++	Comment "Earpiece"
++
++	ConflictingDevice [
++		"Speaker"
++	]
++
++	EnableSequence [
++		cset "name='TX SMIC MUX0' ADC0"
++		# 0 = -90 dB
++		cset "name='Amplifier R PCM Playback Volume' 0"
++		cset "name='Amplifier L Profile Set' Receiver"
++		# -22.5 dB
++		cset "name='Amplifier L PCM Playback Volume' 270"
++		cset "name='VoiceMMode1 RX Mute' 0"
++	]
++
++	DisableSequence [
++		cset "name='VoiceMMode1 RX Mute' 1"
++		cset "name='Amplifier L PCM Playback Volume' 0"
++		cset "name='Amplifier L Profile Set' Music"
++	]
++
++	Value {
++		PlaybackPriority 200
++		PlaybackPCM "hw:${CardId},0"
++		PlaybackChannels 2
++		CapturePriority 200
++		CapturePCM "hw:${CardId},2"
++		CaptureChannels 1
++		CaptureSwitch "name='VoiceMMode1 Capture Switch'"
++		PlaybackVolume "name='VoiceMMode1 Playback Volume'"
++	}
++}
++
++SectionDevice."Speaker" {
++	Comment "Speaker"
++
++	ConflictingDevice [
++		"Earpiece"
++	]
++
++	EnableSequence [
++		cset "name='TX SMIC MUX0' SWR_DMIC0"
++		# Stock plays loudspeaker calls on the bottom amplifier alone
++		cset "name='Amplifier L PCM Playback Volume' 0"
++		cset "name='Amplifier R Profile Set' Music"
++		# -15 dB
++		cset "name='Amplifier R PCM Playback Volume' 300"
++		cset "name='VoiceMMode1 RX Mute' 0"
++	]
++
++	DisableSequence [
++		cset "name='VoiceMMode1 RX Mute' 1"
++		cset "name='Amplifier R PCM Playback Volume' 0"
++	]
++
++	Value {
++		PlaybackPriority 100
++		PlaybackPCM "hw:${CardId},0"
++		PlaybackChannels 2
++		CapturePriority 100
++		CapturePCM "hw:${CardId},2"
++		CaptureChannels 1
++		CaptureSwitch "name='VoiceMMode1 Capture Switch'"
++		PlaybackVolume "name='VoiceMMode1 Playback Volume'"
++	}
++}
+diff --git a/services/audio/ucm/ucm2/conf.d/qcm6490/Fairphone 5.conf b/services/audio/ucm/ucm2/conf.d/qcm6490/Fairphone 5.conf
+new file mode 100644
+index 0000000..54afaa7
+--- /dev/null
++++ b/services/audio/ucm/ucm2/conf.d/qcm6490/Fairphone 5.conf	
+@@ -0,0 +1,11 @@
++Syntax 4
++
++SectionUseCase."HiFi" {
++	File "/Qualcomm/qcm6490/Fairphone-5/HiFi.conf"
++	Comment "Play HiFi quality Music"
++}
++
++SectionUseCase."Voice Call" {
++	File "/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf"
++	Comment "Voice Call"
++}

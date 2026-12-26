@@ -1,0 +1,6 @@
+# Sony IMX858. Gain is 1024 / (1024 - code), as the sensor's own limit
+# registers (0x0084 to 0x0093) give it.
+black = 64
+white = 1000
+analogue_gain = { m0 = 0, c0 = 1024, m1 = -1, c1 = 1024 }
+max_gain = 16

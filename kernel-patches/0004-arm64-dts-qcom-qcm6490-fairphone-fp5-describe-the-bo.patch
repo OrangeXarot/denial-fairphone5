@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 19:21:20 +0100
+Subject: [PATCH] arm64: dts: qcom: qcm6490-fairphone-fp5: describe the
+ bootloader handoff
+
+The bootloader boots its own yupik-iot tree. Name it, so the kernel boots
+this one in its place with the ramdisk and slot the bootloader passed, and
+keep the boot log over a reset where the stock kernel keeps its own.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../boot/dts/qcom/qcm6490-fairphone-fp5.dts   | 33 +++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts b/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts
+index 30ebdca5e..d443e66c8 100644
+--- a/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts
++++ b/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts
+@@ -33,8 +33,10 @@ / {
+ 	chassis-type = "handset";
+ 
+ 	aliases {
++		bluetooth0 = &bluetooth;
+ 		serial0 = &uart5;
+ 		serial1 = &uart7;
++		wifi0 = &wifi;
+ 	};
+ 
+ 	wcd9385: audio-codec {
+@@ -72,6 +74,28 @@ chosen {
+ 		#size-cells = <2>;
+ 		ranges;
+ 
++		stdout-path = "serial0:115200n8";
++
++		/*
++		 * clk_ignore_unused, pd_ignore_unused: the bootloader's framebuffer
++		 * lives on its clocks and domains until the display driver takes over.
++		 */
++		bootargs = "rdinit=/init panic=10 loglevel=7 log_buf_len=2M clk_ignore_unused pd_ignore_unused";
++
++		/*
++		 * The bootloader picks the "qcom,yupik-iot" tree from vendor_boot
++		 * and applies the dtbo overlay to it. It passes the vendor_boot
++		 * ramdisk followed by the boot one, which carries the boot
++		 * userspace: this phone has no init_boot partition.
++		 */
++		fdt-handoff {
++			stock-compatible = "qcom,yupik-iot";
++			stock-model = "Qualcomm Technologies, Inc. Yupik IOT IDP + PM7250B",
++				      "Qualcomm Technologies, Inc. YUPIK-IOT SoC";
++			keep-initrd;
++			keep-bootargs = "androidboot.slot_suffix=";
++		};
++
+ 		framebuffer {
+ 			compatible = "simple-framebuffer";
+ 			memory-region = <&cont_splash_mem>;
+@@ -253,6 +277,15 @@ vreg_vtof_ldo_2p8: regulator-vtof-ldo-2p8 {
+ 	};
+ 
+ 	reserved-memory {
++		/* Where the stock kernel keeps its own */
++		ramoops_mem: ramoops@a9000000 {
++			compatible = "ramoops";
++			reg = <0x0 0xa9000000 0x0 0x200000>;
++			record-size = <0x40000>;
++			console-size = <0x100000>;
++			mem-type = <2>;
++		};
++
+ 		cont_splash_mem: cont-splash@e1000000 {
+ 			reg = <0x0 0xe1000000 0x0 0x2300000>;
+ 			no-map;

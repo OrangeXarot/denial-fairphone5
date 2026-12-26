@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 19:28:49 +0100
+Subject: [PATCH] arm64: dts: qcom: qcm6490-fairphone-fp5: load the DSP
+ firmware as stock ships it
+
+The modem partition holds the ADSP, CDSP, modem and WPSS firmware split
+into .mdt and .bNN files. Name those, in a folder of their own, so the
+phone's own partition can be bound over it instead of carrying squashed
+copies.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts b/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts
+index d443e66c8..6c19225e2 100644
+--- a/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts
++++ b/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts
+@@ -1417,22 +1417,22 @@ &qupv3_id_1 {
+ };
+ 
+ &remoteproc_adsp {
+-	firmware-name = "qcom/qcm6490/fairphone5/adsp.mbn";
++	firmware-name = "qcom/qcm6490/fairphone5/dsp/adsp.mdt";
+ 	status = "okay";
+ };
+ 
+ &remoteproc_cdsp {
+-	firmware-name = "qcom/qcm6490/fairphone5/cdsp.mbn";
++	firmware-name = "qcom/qcm6490/fairphone5/dsp/cdsp.mdt";
+ 	status = "okay";
+ };
+ 
+ &remoteproc_mpss {
+-	firmware-name = "qcom/qcm6490/fairphone5/modem.mbn";
++	firmware-name = "qcom/qcm6490/fairphone5/dsp/modem.mdt";
+ 	status = "okay";
+ };
+ 
+ &remoteproc_wpss {
+-	firmware-name = "qcom/qcm6490/fairphone5/wpss.mbn";
++	firmware-name = "qcom/qcm6490/fairphone5/dsp/wpss.mdt";
+ 	status = "okay";
+ };
+ 

@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:57:29 +0100
+Subject: [PATCH] arm64: dts: qcom: qcm6490-fairphone-fp5: Add the fingerprint
+ sensor
+
+The FocalTech FT9362 in the power button: supply enable on GPIO 60, reset
+on GPIO 35, interrupt on GPIO 34. The secure world only starts an app
+image from memory below 4 GiB at a 4 MiB aligned address, so give the SCM
+a heap for it, of stock's size.
+
+The wiring is as in Marcus Ramberg's work on this sensor.
+
+Link: https://github.com/marcusramberg/fp5-fingerprint-tools
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../boot/dts/qcom/qcm6490-fairphone-fp5.dts   | 66 +++++++++++++++++++
+ 1 file changed, 66 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts b/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts
+index 62015d29c..3ddd8f4c8 100644
+--- a/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts
++++ b/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts
+@@ -183,6 +183,21 @@ pmic_glink_sbu: endpoint {
+ 		};
+ 	};
+ 
++	/*
++	 * FocalTech FT9362 in the power button: the secure world owns its SPI
++	 * bus and the focal32 trusted app drives it; Linux powers and resets
++	 * it and reports the interrupt.
++	 */
++	fingerprint {
++		compatible = "focaltech,ft9362";
++		reset-gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
++		interrupt-gpios = <&tlmm 34 GPIO_ACTIVE_HIGH>;
++		vdd-supply = <&vreg_fp>;
++
++		pinctrl-0 = <&fingerprint_default>;
++		pinctrl-names = "default";
++	};
++
+ 	vreg_afvdd_2p8: regulator-afvdd-2p8 {
+ 		compatible = "regulator-fixed";
+ 		regulator-name = "AFVDD_2P8";
+@@ -193,6 +208,17 @@ vreg_afvdd_2p8: regulator-afvdd-2p8 {
+ 		vin-supply = <&vreg_bob>;
+ 	};
+ 
++	vreg_fp: regulator-fp {
++		compatible = "regulator-fixed";
++		regulator-name = "FP_VDD";
++
++		gpio = <&tlmm 60 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++
++		pinctrl-0 = <&fingerprint_power_default>;
++		pinctrl-names = "default";
++	};
++
+ 	vreg_ois_avdd0_1p8: regulator-ois-avdd0-1p8 {
+ 		compatible = "regulator-fixed";
+ 		regulator-name = "OIS_AVDD0_1P8";
+@@ -307,6 +333,17 @@ removed_mem: removed@c0000000 {
+ 			no-map;
+ 		};
+ 
++		/*
++		 * The secure world's heap for trusted-app images. Stock's is a
++		 * reusable pool of this size below 4 GiB, aligned to 4 MiB
++		 * (qseecom_region).
++		 */
++		qseecom_mem: qseecom@e4000000 {
++			compatible = "shared-dma-pool";
++			reg = <0x0 0xe4000000 0x0 0x1400000>;
++			no-map;
++		};
++
+ 		rmtfs_mem: memory@f8500000 {
+ 			compatible = "qcom,rmtfs-mem";
+ 			reg = <0x0 0xf8500000 0x0 0x600000>;
+@@ -1534,6 +1571,12 @@ &remoteproc_wpss {
+ 	status = "okay";
+ };
+ 
++/* The SCM's shared buffers, trusted-app images included. */
++&scm {
++	memory-region = <&qseecom_mem>;
++	memory-region-names = "qseecom";
++};
++
+ &sdc2_clk {
+ 	drive-strength = <16>;
+ 	bias-disable;
+@@ -1772,6 +1815,22 @@ qup_uart7_sleep_rx: qup-uart7-sleep-rx-state {
+ 		bias-pull-up;
+ 	};
+ 
++	fingerprint_default: fingerprint-default-state {
++		irq-pins {
++			pins = "gpio34";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-pull-down;
++		};
++
++		reset-pins {
++			pins = "gpio35";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-disable;
++		};
++	};
++
+ 	disp_reset_n_active: disp-reset-n-active-state {
+ 		pins = "gpio44";
+ 		function = "gpio";
+@@ -1786,6 +1845,13 @@ disp_reset_n_suspend: disp-reset-n-suspend-state {
+ 		bias-pull-down;
+ 	};
+ 
++	fingerprint_power_default: fingerprint-power-default-state {
++		pins = "gpio60";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
+ 	usb_redrive_1v8_en_default: usb-redrive-1v8-en-default-state {
+ 		pins = "gpio61";
+ 		function = "gpio";

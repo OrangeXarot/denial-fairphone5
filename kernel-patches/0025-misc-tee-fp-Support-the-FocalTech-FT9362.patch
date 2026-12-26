@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:57:29 +0100
+Subject: [PATCH] misc: tee-fp: Support the FocalTech FT9362
+
+The Fairphone 5's stock module holds reset low for 10 ms and waits 50 ms
+before the sensor is used.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/misc/tee-fp.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/misc/tee-fp.c b/drivers/misc/tee-fp.c
+index 0859d1a77..9ee1feb00 100644
+--- a/drivers/misc/tee-fp.c
++++ b/drivers/misc/tee-fp.c
+@@ -408,6 +408,15 @@ static const struct tee_fp_data tee_fp_egis_data = {
+ 	.retain_in_suspend = true,
+ };
+ 
++/*
++ * The Fairphone 5's focaltech_fp: reset low 10 ms, then 50 ms before use.
++ * The trusted app keeps the sensor initialized across system sleep.
++ */
++static const struct tee_fp_data tee_fp_focaltech_data = {
++	.settle_us = 50000,
++	.retain_in_suspend = true,
++};
++
+ /* The G7 optical sensor keeps its Trusty session across system sleep. */
+ static const struct tee_fp_data tee_fp_10ms_retain_data = {
+ 	.settle_us = 10000,
+@@ -420,6 +429,7 @@ static const struct of_device_id tee_fp_of_match[] = {
+ 	 * 10 ms when the sensor is opened.
+ 	 */
+ 	{ .compatible = "egistec,et516", .data = &tee_fp_egis_data },
++	{ .compatible = "focaltech,ft9362", .data = &tee_fp_focaltech_data },
+ 	{ .compatible = "fpc,fpc1542", .data = &tee_fp_5ms_retain_data },
+ 	{ .compatible = "goodix,g3s", .data = &tee_fp_5ms_retain_data },
+ 	{ .compatible = "goodix,gf3626", .data = &tee_fp_5ms_retain_data },

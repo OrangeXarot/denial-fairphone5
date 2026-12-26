@@ -1,0 +1,213 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 01:35:59 +0100
+Subject: [PATCH] drm/msm: end a command-mode boot display without a reset on
+ SC7280
+
+On a board that describes a boot display, the core reset waits for msm to
+take the display over. On SC7280 the only such board ran a video stream,
+which msm goes on from without the reset. The Fairphone 5's panel is a
+command-mode one, so msm starts over, and the late reset ran for the
+first time: the SoC froze as the display controller powered on after it,
+and the watchdog restarted the phone some six seconds later. 10 of 11
+starts ended so, wherever the driver was held up before the reset, and
+none of 2 without the reset.
+
+Do not reset such a board. Instead, end what a reset ended: the
+bootloader left the interface in autorefresh, reading the splash at every
+tick of the panel, and the first read after msm attached its address
+space was an SMMU fault at the splash's address. Switch autorefresh off
+and wait for the last frame, as the encoder does before its first commit.
+The frame took under 9 ms to end.
+
+The reset also cleaned the DSI controller, which the first power-on
+leaves alone for the splash's sake. Where the core is not reset, let it
+reset the controller and its PHY as every later power-on does.
+
+Other boards that describe a command-mode boot display end the refresh
+too, right before the reset they keep.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c | 33 +++++++++++++++++++++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.h |  1 +
+ drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c     |  9 ++++++
+ drivers/gpu/drm/msm/dsi/dsi_host.c          |  9 ++++++
+ drivers/gpu/drm/msm/msm_drv.h               |  2 ++
+ drivers/gpu/drm/msm/msm_mdss.c              | 28 ++++++++++++-----
+ 6 files changed, 75 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c
+index 7640cdcdb..1503e0c5f 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c
+@@ -668,6 +668,39 @@ bool dpu_hw_intf_boot_running(const struct dpu_intf_cfg *cfg, void __iomem *addr
+ 	return readl_relaxed(addr + cfg->base + INTF_TIMING_ENGINE_EN) & BIT(0);
+ }
+ 
++/**
++ * dpu_hw_intf_boot_stop() - End the autorefresh the bootloader left a
++ * command-mode interface with, and wait for its last frame to be out.
++ * @cfg:  interface catalog entry
++ * @addr: mapped register io address of MDP
++ */
++void dpu_hw_intf_boot_stop(const struct dpu_intf_cfg *cfg, void __iomem *addr)
++{
++	void __iomem *intf = addr + cfg->base;
++	u32 line, last;
++	int i;
++
++	if (!cfg->intr_tear_rd_ptr ||
++	    !(readl_relaxed(intf + INTF_TEAR_AUTOREFRESH_CONFIG) & BIT(31)))
++		return;
++
++	/* As dpu_hw_intf_disable_autorefresh(): the panel's sync goes first. */
++	writel_relaxed(readl_relaxed(intf + INTF_TEAR_SYNC_CONFIG_VSYNC) & ~BIT(20),
++		       intf + INTF_TEAR_SYNC_CONFIG_VSYNC);
++	writel_relaxed(0, intf + INTF_TEAR_AUTOREFRESH_CONFIG);
++
++	/* No other frame starts: the line count rests once this one is out. */
++	line = readl_relaxed(intf + INTF_TEAR_LINE_COUNT);
++	for (i = 0; i < KICKOFF_TIMEOUT_MS / 2; i++) {
++		usleep_range(2000, 2500);
++		last = line;
++		line = readl_relaxed(intf + INTF_TEAR_LINE_COUNT);
++		if (line == last)
++			return;
++	}
++	DPU_ERROR("intf%d still sends the bootloader's frame\n", cfg->id - INTF_0);
++}
++
+ /**
+  * dpu_hw_intf_init() - Initializes the INTF driver for the passed
+  * interface catalog entry.
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.h
+index cf8e4523b..8d0c909cd 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.h
+@@ -141,6 +141,7 @@ struct dpu_hw_intf {
+ };
+ 
+ bool dpu_hw_intf_boot_running(const struct dpu_intf_cfg *cfg, void __iomem *addr);
++void dpu_hw_intf_boot_stop(const struct dpu_intf_cfg *cfg, void __iomem *addr);
+ 
+ struct dpu_hw_intf *dpu_hw_intf_init(struct drm_device *dev,
+ 				     const struct dpu_intf_cfg *cfg,
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+index a2fa67a7c..b370e3aa5 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -1074,6 +1074,10 @@ static void dpu_kms_mdp_snapshot(struct msm_disp_state *disp_state, struct msm_k
+  * timing engine on. The pipeline reads the bootloader's picture until our
+  * first frame: it gets the most bus bandwidth a display may ask for until
+  * that frame brings its own figure.
++ *
++ * A command-mode display has no timing engine to go on from. The bootloader
++ * left it reading the picture at every tick of the panel, and that ends here,
++ * before the splash memory is unmapped.
+  */
+ static bool dpu_kms_take_over(struct msm_kms *kms)
+ {
+@@ -1093,6 +1097,11 @@ static bool dpu_kms_take_over(struct msm_kms *kms)
+ 		intf |= cat->intf[i].type == INTF_DSI &&
+ 			dpu_hw_intf_boot_running(&cat->intf[i], dpu_kms->mmio);
+ 
++	if (ctl && !intf)
++		for (i = 0; i < cat->intf_count; i++)
++			if (cat->intf[i].type == INTF_DSI)
++				dpu_hw_intf_boot_stop(&cat->intf[i], dpu_kms->mmio);
++
+ 	pm_runtime_put(dev->parent);
+ 
+ 	if (!ctl || !intf)
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_host.c
+index 3218eab80..a2c5873b0 100644
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
+@@ -2306,6 +2306,15 @@ void msm_dsi_host_hold_boot_stream(struct mipi_dsi_host *host, struct device *km
+ 		return;
+ 	}
+ 
++	/*
++	 * The splash of a command-mode panel ends when msm takes the display
++	 * over. Where that does not reset the core, the controller can be left
++	 * with a transfer that never ends: the first power-on resets it and
++	 * its PHY, as any later one does.
++	 */
++	if (!msm_mdss_takeover_resets(kms))
++		msm_host->splash = false;
++
+ 	pm_runtime_put(dev);
+ }
+ 
+diff --git a/drivers/gpu/drm/msm/msm_drv.h b/drivers/gpu/drm/msm/msm_drv.h
+index a32291fe3..3cda11709 100644
+--- a/drivers/gpu/drm/msm/msm_drv.h
++++ b/drivers/gpu/drm/msm/msm_drv.h
+@@ -463,12 +463,14 @@ void msm_mdss_unregister(void);
+ int msm_count_mdss(void);
+ void msm_mdss_takeover(struct device *dev);
+ bool msm_mdss_boot_display(struct device *dev);
++bool msm_mdss_takeover_resets(struct device *dev);
+ #else
+ static inline void msm_mdss_register(void) {}
+ static inline void msm_mdss_unregister(void) {}
+ static inline int msm_count_mdss(void) { return 0; }
+ static inline void msm_mdss_takeover(struct device *dev) {}
+ static inline bool msm_mdss_boot_display(struct device *dev) { return false; }
++static inline bool msm_mdss_takeover_resets(struct device *dev) { return false; }
+ #endif
+ 
+ #ifdef CONFIG_DEBUG_FS
+diff --git a/drivers/gpu/drm/msm/msm_mdss.c b/drivers/gpu/drm/msm/msm_mdss.c
+index ca816b457..247b6a191 100644
+--- a/drivers/gpu/drm/msm/msm_mdss.c
++++ b/drivers/gpu/drm/msm/msm_mdss.c
+@@ -423,18 +423,20 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
+ 	 * starts msm. The reset waits for msm to take the display over.
+ 	 * SM8750's reset here stopped the bootloader's video stream and its
+ 	 * PLLs before the DSI hosts could take it over.
+-	 * SC7280 boards describing a boot display (only the Motorola Edge 2021
+-	 * so far) reset here under the boot framebuffer that still owns the
+-	 * scanout, so their reset also waits for msm.
++	 * SC7280 boards describing a boot display are never reset: here it
++	 * would hit the boot framebuffer that still owns the scanout, and when
++	 * msm takes over the SoC froze as the display controller powered on
++	 * after it, on the Fairphone 5. dpu_kms_take_over() goes on from the
++	 * bootloader's display or ends its refresh.
+ 	 */
+ 	bool late_reset = of_device_is_compatible(pdev->dev.of_node, "qcom,kaanapali-mdss") ||
+-			  of_device_is_compatible(pdev->dev.of_node, "qcom,sm8750-mdss") ||
+-			  (of_device_is_compatible(pdev->dev.of_node, "qcom,sc7280-mdss") &&
+-			   of_property_present(pdev->dev.of_node, "memory-region"));
++			  of_device_is_compatible(pdev->dev.of_node, "qcom,sm8750-mdss");
++	bool no_reset = of_device_is_compatible(pdev->dev.of_node, "qcom,sc7280-mdss") &&
++			of_property_present(pdev->dev.of_node, "memory-region");
+ 	int ret;
+ 	int irq;
+ 
+-	if (!late_reset) {
++	if (!late_reset && !no_reset) {
+ 		ret = msm_mdss_reset(&pdev->dev);
+ 		if (ret)
+ 			return ERR_PTR(ret);
+@@ -716,6 +718,18 @@ bool msm_mdss_boot_display(struct device *dev)
+ 	return of_property_present(dev->parent->of_node, "memory-region");
+ }
+ 
++/* Whether msm_mdss_takeover() will reset the core. `dev` as there. */
++bool msm_mdss_takeover_resets(struct device *dev)
++{
++	struct msm_mdss *msm_mdss;
++
++	if (!dev->parent || dev->parent->driver != &mdss_platform_driver.driver)
++		return false;
++	msm_mdss = dev_get_drvdata(dev->parent);
++
++	return msm_mdss->takeover_reset;
++}
++
+ void __init msm_mdss_register(void)
+ {
+ 	platform_driver_register(&mdss_platform_driver);

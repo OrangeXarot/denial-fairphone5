@@ -1,0 +1,10 @@
+# The Fairphone 5's main camera: Sony IMX800, 12 MP binned, AK7377 focus.
+# No colour calibration: it is not in this repository, see its README.
+
+role = "main"
+
+# Factory calibration in the module's EEPROM: 420 far, 3432 near, of 4095; the
+# driver counts to 1023.
+[focus]
+travel = [70, 900]
+start = 105

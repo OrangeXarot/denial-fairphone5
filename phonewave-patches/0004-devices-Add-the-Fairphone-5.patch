@@ -1,0 +1,393 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 04:53:08 +0100
+Subject: [PATCH] devices: Add the Fairphone 5
+
+Built as the Moto G42's: boot header version 3, no init_boot, the DSP
+firmware from the phone's modem partition, and Wi-Fi board data packed from
+that partition too. The [ims] section names the phone as its stock build
+does; VoLTE is not tested. The ultrawide's focus sweep stays off the lens's
+stop, which could be heard.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ devices/fp5/README.md                         | 35 +++++++
+ devices/fp5/boot/build-boot.sh                | 84 ++++++++++++++++
+ devices/fp5/boot/tail/braun/imx800.toml       | 10 ++
+ devices/fp5/boot/tail/braun/imx858.toml       | 11 +++
+ devices/fp5/boot/tail/dmail/device.toml       | 17 ++++
+ devices/fp5/boot/tail/fingerprint/sensor.conf |  9 ++
+ devices/fp5/boot/tail/phone.conf              |  6 ++
+ devices/fp5/boot/tail/stock-firmware.conf     | 11 +++
+ devices/fp5/boot/tail/stock-firmware.sha256   | 97 +++++++++++++++++++
+ devices/fp5/device.toml                       | 17 ++++
+ 10 files changed, 297 insertions(+)
+ create mode 100644 devices/fp5/README.md
+ create mode 100755 devices/fp5/boot/build-boot.sh
+ create mode 100644 devices/fp5/boot/tail/braun/imx800.toml
+ create mode 100644 devices/fp5/boot/tail/braun/imx858.toml
+ create mode 100644 devices/fp5/boot/tail/dmail/device.toml
+ create mode 100644 devices/fp5/boot/tail/fingerprint/sensor.conf
+ create mode 100644 devices/fp5/boot/tail/phone.conf
+ create mode 100644 devices/fp5/boot/tail/stock-firmware.conf
+ create mode 100644 devices/fp5/boot/tail/stock-firmware.sha256
+ create mode 100644 devices/fp5/device.toml
+
+diff --git a/devices/fp5/README.md b/devices/fp5/README.md
+new file mode 100644
+index 0000000..bcbf95a
+--- /dev/null
++++ b/devices/fp5/README.md
+@@ -0,0 +1,35 @@
++# Fairphone 5 (fp5)
++
++Qualcomm QCM6490 (the SM7325's long-life version, sc7280 family), Adreno 643,
++UFS. It runs Denial from its internal storage; calls are not tested yet.
++
++The layout is the Moto G42's (`devices/hawao`): Android boot header version 3
++and no `init_boot`. `boot` holds the kernel, after it the early userspace as
++its ramdisk, and after that the tail. `vendor_boot` stays as Fairphone ships
++it: the bootloader loads its ramdisk followed by `boot`'s, so phonewave's
++/init is the one that runs. The kernel replaces the bootloader's
++"qcom,yupik-iot" device tree with its own (FDT handoff).
++
++Private inputs live in the vault, `${PHONEWAVE_VAULT}/fp5`, all from
++Fairphone's factory package: `stock/` its boot.img, the template of the
++header and footer; `firmware/tail/` the firmware the tail carries, laid out
++as its `firmware/`; `firmware/wlan/` the modem partition's
++`image/qca6750/bdwlan.e*` and `regdb.bin`, packed as ath11k's board-2.bin;
++`boot/` the built images. The ADSP, CDSP, modem and WPSS firmware stay in the
++booted slot's `modem` partition (`boot/tail/stock-firmware.conf`).
++
++Building: `boot/build-boot.sh N INIT_BOOT [--name NAME]` packs release
++`devices-N-fp5` of `$PERPETUA_BUILD`. Needs avbtool, unpack_bootimg and
++mkfs.erofs.
++
++## Partitions
++
++- Write only `boot` of the slot the phone runs from, and `userdata`.
++- Never write the partition table, vbmeta, dtbo, vendor_boot, the bootloader
++  or firmware partitions, or the other slot.
++- Never switch slots with `qbootctl`: it can leave this phone unbootable.
++  `fastboot --set-active` is the way. slot-success only runs `qbootctl -m`,
++  which marks the running slot as good.
++- Never lock the bootloader again with anything but Fairphone's own system,
++  at least as new as the one the phone last ran: its rollback protection can
++  lock the phone for good.
+diff --git a/devices/fp5/boot/build-boot.sh b/devices/fp5/boot/build-boot.sh
+new file mode 100755
+index 0000000..19278c9
+--- /dev/null
++++ b/devices/fp5/boot/build-boot.sh
+@@ -0,0 +1,84 @@
++#!/bin/zsh
++# Build the Fairphone 5's boot image from a linux-perpetua-build release: the
++# kernel, then the early userspace as boot's ramdisk, then the filesystem
++# image/boot-tail packs with its modules, the firmware the phone's modem
++# partition does not hold and tail/. The Fairphone 5 has no init_boot
++# partition, so the ramdisk is the one of an init_boot image of
++# image/init-boot. vendor_boot stays stock: ABL loads its ramdisk followed by
++# boot's, so phonewave's /init is the one that runs. No device access.
++# Usage: build-boot.sh N INIT_BOOT [--name NAME] [BUILD-OPTIONS...]
++#   (release <version>-devicesN-fp5, built unless it exists; writes the
++#   vault's boot/boot-NAME.img, NAME defaulting to N; a name is used once)
++set -eu -o pipefail
++N=${1:?usage: build-boot.sh N INIT_BOOT [--name NAME]}
++INIT_BOOT=${2:?usage: build-boot.sh N INIT_BOOT [--name NAME]}
++INIT_BOOT=${INIT_BOOT:A}
++shift 2
++NAME=$N
++[[ ${1:-} == --name ]] && { NAME=${2:?name}; shift 2 }
++HERE=${0:A:h}
++ROOT=${HERE:h:h:h}
++P=${PERPETUA_BUILD:-/mnt/development/denial-os/linux-perpetua-build}
++K=${PHONEWAVE_KERNEL:-/mnt/development/denial-os/linux-perpetua}
++OUT=$P/releases/devices-$N-fp5
++V=${PHONEWAVE_VAULT:-/mnt/development/denial-os/device-vault}/fp5
++# The factory package's 96 MiB boot.img (header version 3): the template of
++# the header and footer, checked against the vault's stock/SHA256SUMS. Its
++# ramdisk gives way to phonewave's.
++TEMPLATE=$V/stock/boot.img
++# Vault images are never rewritten: a name is used once.
++[[ ! -e $V/boot/boot-$NAME.img ]] ||
++	{ echo "boot-$NAME.img is already in the vault; take a new name" >&2; exit 1 }
++(cd $V/stock && sha256sum -c --quiet SHA256SUMS)
++(cd $V/firmware/tail && sha256sum -c --quiet SHA256SUMS)
++(cd $V/firmware/wlan && sha256sum -c --quiet SHA256SUMS)
++for tool in avbtool unpack_bootimg mkfs.erofs; do
++	command -v $tool > /dev/null || { echo "$tool is missing" >&2; exit 1 }
++done
++
++[[ -e $OUT/manifest.json ]] || $P/tools/devices-build fp5 $N "$@"
++grep -qx 'CONFIG_BUILTIN_DTB_NAME="qcom/qcm6490-fairphone-fp5"' $OUT/artifacts/kernel.config ||
++	{ echo "$OUT is not an fp5 release" >&2; exit 1 }
++REL=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["release"])' $OUT/manifest.json)
++
++T=$(mktemp -d)
++trap 'rm -rf $T' EXIT
++unpack_bootimg --boot_img $INIT_BOOT --out $T/init_boot > /dev/null
++[[ -s $T/init_boot/ramdisk ]] || { echo "$INIT_BOOT holds no ramdisk" >&2; exit 1 }
++mkdir $T/device
++cp -a $HERE/tail/. $T/device/
++# The WCN6750's Bluetooth patch and NVM (the bluetooth partition's image/),
++# the AW88261 parameters, the GPU's microcode and zap shader, the IPA and
++# video firmware (the vendor partition in super), laid out as the tail's
++# firmware/. The ADSP, CDSP, modem and WPSS images stay in the modem
++# partition: tail/stock-firmware.conf binds them.
++mkdir $T/device/firmware
++(cd $V/firmware/tail && find . -type f ! -name SHA256SUMS -print0 | cpio -0 -pdm --quiet $T/device/firmware)
++# ath11k's board data: the modem partition's image/qca6750 has one file for
++# each board ID the radio may report, bdwlan.eXX, and bdwlan.elf for 255, as
++# stock's icnss2 picks them. linux-firmware's board-2.bin has none under the
++# device tree's qcom,calibration-variant.
++B=$T/device/firmware/ath11k/WCN6750/hw1.0/board-2.bin
++mkdir -p ${B:h}
++printf 'QCA-ATH11K-BOARD\0\0\0\0' > $B
++for f in $V/firmware/wlan/bdwlan.e*; do
++	id=255
++	[[ $f == *.elf ]] || id=$((16#${f##*.e}))
++	python3 $ROOT/tools/lib/ath11k-board2 "bus=ahb,qmi-chip-id=1,qmi-board-id=$id,variant=Fairphone_5" \
++		$f $V/firmware/wlan/regdb.bin $T/board
++	tail -c +21 $T/board >> $B
++done
++$ROOT/image/boot-tail $OUT $T/device $T/tail.erofs
++
++mkdir -p $V/boot
++cd $V/boot
++# The kernel as the template's, uncompressed, the ramdisk in the page after
++# it, then the tail, in the page after the ramdisk, where image/initramfs/init
++# finds it from the header's sizes.
++[[ -e kernel-Image-$N ]] || cp $OUT/artifacts/Image kernel-Image-$N
++cmp -s kernel-Image-$N $OUT/artifacts/Image || { echo "kernel-Image-$N differs from release $N" >&2; exit 1 }
++$K/devices/boot/android-gki boot $TEMPLATE kernel-Image-$N $T/boot.img \
++	--ramdisk $T/init_boot/ramdisk --tail $T/tail.erofs > /dev/null
++mv $T/boot.img boot-$NAME.img
++sha256sum boot-$NAME.img >> SHA256SUMS
++echo "built boot-$NAME.img ($REL)"
+diff --git a/devices/fp5/boot/tail/braun/imx800.toml b/devices/fp5/boot/tail/braun/imx800.toml
+new file mode 100644
+index 0000000..2ca50cf
+--- /dev/null
++++ b/devices/fp5/boot/tail/braun/imx800.toml
+@@ -0,0 +1,10 @@
++# The Fairphone 5's main camera: Sony IMX800, 12 MP binned, AK7377 focus.
++# No colour calibration: it is not in this repository, see its README.
++
++role = "main"
++
++# Factory calibration in the module's EEPROM: 420 far, 3432 near, of 4095; the
++# driver counts to 1023.
++[focus]
++travel = [70, 900]
++start = 105
+diff --git a/devices/fp5/boot/tail/braun/imx858.toml b/devices/fp5/boot/tail/braun/imx858.toml
+new file mode 100644
+index 0000000..5822229
+--- /dev/null
++++ b/devices/fp5/boot/tail/braun/imx858.toml
+@@ -0,0 +1,11 @@
++# The Fairphone 5's ultrawide: Sony IMX858, 12 MP binned, DW9800K focus.
++# No colour calibration: it is not in this repository, see its README.
++
++role = "ultrawide"
++zoom = 0.6
++
++# Factory calibration in the module's EEPROM: 397 far, 748 near. Sweeping to 0
++# drives the lens into its stop, which knocks audibly.
++[focus]
++travel = [340, 800]
++start = 397
+diff --git a/devices/fp5/boot/tail/dmail/device.toml b/devices/fp5/boot/tail/dmail/device.toml
+new file mode 100644
+index 0000000..10627e2
+--- /dev/null
++++ b/devices/fp5/boot/tail/dmail/device.toml
+@@ -0,0 +1,17 @@
++# IPA v4.11, QMAPv5. rx and tx are the kernel's IPA v4.11 AP_MODEM_TX and
++# AP_MODEM_RX endpoints.
++[data]
++ipa_netdev = "rmnet_ipa0"
++dpm = { ep_type = "embedded", iface = 1, rx = 2, tx = 16 }
++qmap = "v5"
++dl_datagrams = 16
++dl_datagram_size = 8192
++mtu_max = 1492
++
++# VoLTE: the phone as its stock Android 15 build names it.
++[ims]
++manufacturer = "Fairphone"
++model = "FP5"
++build = "AQ3A.240912.001"
++release = "15"
++sdk = "35"
+diff --git a/devices/fp5/boot/tail/fingerprint/sensor.conf b/devices/fp5/boot/tail/fingerprint/sensor.conf
+new file mode 100644
+index 0000000..797c215
+--- /dev/null
++++ b/devices/fp5/boot/tail/fingerprint/sensor.conf
+@@ -0,0 +1,9 @@
++# The Fairphone 5's fingerprint sensor, in its power button, for the
++# fingerprint-phonewave package. No Firmware: the signed app, focal32, stays
++# in the modem partition (stock-firmware.conf), where the worker reads it.
++[Sensor]
++Id=fp5-focaltech-ft9362
++Name=FocalTech FT9362 capacitive (native, experimental)
++Templates=5
++Worker=focaltech
++Contact=sensor
+diff --git a/devices/fp5/boot/tail/phone.conf b/devices/fp5/boot/tail/phone.conf
+new file mode 100644
+index 0000000..6e8c96f
+--- /dev/null
++++ b/devices/fp5/boot/tail/phone.conf
+@@ -0,0 +1,6 @@
++# What this phone has, for the units its packages turn on
++# (image/README.md, "The kernel's modules").
++modem=dmail
++sensors=adsp
++# The fingerprint app keeps its files through QSEECOM listeners.
++secure-storage=qseecom
+diff --git a/devices/fp5/boot/tail/stock-firmware.conf b/devices/fp5/boot/tail/stock-firmware.conf
+new file mode 100644
+index 0000000..23b90a1
+--- /dev/null
++++ b/devices/fp5/boot/tail/stock-firmware.conf
+@@ -0,0 +1,11 @@
++# The Fairphone 5's ADSP, CDSP, modem and WPSS firmware, from the booted
++# slot's modem partition (vfat, Android's /vendor/firmware_mnt);
++# image/stock-firmware. The rest comes from the vendor partition and lives in
++# the tail's firmware/qcom/qcm6490/fairphone5 beside this folder.
++release=FP5.VT34.C.120.20261029
++partition=modem
++fstype=vfat
++options=
++folder=image
++target=qcom/qcm6490/fairphone5/dsp
++required="adsp.mdt cdsp.mdt modem.mdt wpss.mdt"
+diff --git a/devices/fp5/boot/tail/stock-firmware.sha256 b/devices/fp5/boot/tail/stock-firmware.sha256
+new file mode 100644
+index 0000000..cffd9b5
+--- /dev/null
++++ b/devices/fp5/boot/tail/stock-firmware.sha256
+@@ -0,0 +1,97 @@
++cf6e5b8f10de48715b9b1297d3b20b2f80d2f23743a9aec8a986b7f5bdacffea  adsp.b00
++ffe6a85519d58ce8591156dbbb77536482a39ef51f35f2c73cea2f97dcaeca61  adsp.b01
++864b5724a922ffecb4f42bba016128c0ff7b210beaa444d56fb592bc4990c405  adsp.b02
++2eb4d4218afcd91aecbf0a80f2ac9dd0d6de5b7d964a74e2ffeba83fdf7e39b4  adsp.b03
++6c7872b0d777486bc92257805a82968ed9586df0df9812fd23ee35a238e35ba3  adsp.b04
++e3b4d79a3a91d1879b5a89702220b01b203d937141576a257862c753c1488df6  adsp.b05
++546c81fa9ce2949d8e0f657338bbe6848dcfd8c3bc7ff0be48ffc492bc5b85e5  adsp.b06
++b3d8cee2d3bcafa1a6b42c6b8914076a17190df4f0f0b40fdd3748b990e3c586  adsp.b07
++3b552f47fcc432877295a9ae871bdc551c1219b6f53988e3b978a7da148ab4a4  adsp.b08
++5d83301b6d62ad5fc6e574dd79f19322dd7819eeeece18433113fd265651a2c6  adsp.b09
++8397988fb948b20644751f652f4c6f86c0fceffcbef53f556adb89332a53b4c1  adsp.b10
++8592b6306d4b89cd089eb774bd38110c67bc2c50e880bab0d6404e616d1a77d8  adsp.b11
++02f05f06034a3bbe63f848f82526a989539c78a26c55cf964812c1a469534592  adsp.b12
++cd3552a33b879f8b81ad35503fd78f02a1c8697e3ee39e23f2bb81ed8a2512a6  adsp.b13
++ea973443dee982f3e80f6bfe7a8631f6148095678d8d8ac4db95136e21a7b0e5  adsp.b14
++f05ae0c79968d6551b58382d78f1bbfab4361f054807ff62a96f7701fcdb3d5f  adsp.b15
++601807aabea161855f4f5092d90805138fe0e48176a85da8fb3347c6969d2532  adsp.b16
++d5e00cf9c5b2aea4ff18c96e8f3929dac6670cb763e2acce41e2f1b14508d999  adsp.b17
++3365c538d32e7e9170ba74a12a66ec88511d82eea85b195baedb89075a00f56b  adsp.b18
++23aabe0f2d3c2db62be6f06f2375f5394c6679007b436c64a2ae70a2986238b3  adsp.b19
++bf90683be4604e5e53e2332d7593b62eda008928535bf3520d1a2fa1f734f608  adsp.b20
++28eea56e3d3d27ad3383471d4d84747aa38b8eb6ab414b93e62efe24ddb5e6ce  adsp.b21
++11ff459374b42a795dd66197eb6e4177944e3c0b6e70591a21d4f025287e3383  adsp.b22
++b54e0f71425e2cb39382a2426a57fbe16551477509458bc8d49155908d1d9870  adsp.b23
++b5d4457ab0759b922020460049096c3ae2ca4fef33b09e0af9cc010216cc6e61  adsp.b24
++b419bb1365509ca6c18dc7ca6f4f019ab699c93d0b19303e52add46711f6c1b8  adsp.b25
++4d9a13c83c35e613b2cafa6e29b1fe4e3620aecd54888717197e1f8b2e1f4dc9  adsp.b26
++0b542a4465fcecbf7427b4e378f1c493ba0eb125a36b68c9db6427518380cf11  adsp.b27
++ff4423ac609b7bf38e0d5e5fbd7b40fb1a3b4d95f492f01024d7ad995137a10d  adsp.b28
++fa9c2c019d244af039178fd7c6b69197a8bc865cb70fba2ed09074aa87c72e1f  adsp.b29
++a7ac3c63ea9d0ed723347ec57e63c27d428f3d843db7a043ee21a00fe717be2b  adsp.b30
++e6000d36a3267a281ac31f7b079a336ecd507e1447a8348985195c3f97e1b7af  adsp.b31
++6f84aa5056a795ca99e25bda020ff45bd6de967952055d87000b544f334fd0e0  adsp.b32
++4d35c03c8619626962771bbca1cd4ff0fb871adf7067fdfa1a709a35791ac716  adsp.b33
++b6c24266f9fe7ca4b8d7ecce54f767478e924d6455d0b80d7269edd782604aac  adsp.b34
++e2a17736bd30dd731d93f5498801aeef902bb40e8cafc2db2d1e0fb70d5351c2  adsp.b35
++fc696cbac269be454e4c7dd12c86fb5ed8cecb6667bbea3cc659785f1b32fc06  adsp.b36
++957c5c8a606c7b439bf050e4b52601b8369a8c528865a0668eca0fecd72e1f82  adsp.mdt
++66ce8531efb7979d234e0f0eabbe18d038ac97da771a8a194f613df8f0724e81  adspr.jsn
++12ac2f3ae8ced12aa4b06b3ab3a01bc4d8efe1c92ebea503c002f209a6ec176f  adsps.jsn
++982a99853495e34726b8e44697fdfad303334de0a67cbf6cde306c8f1731000b  adspua.jsn
++92a43985697925873d12deaad2cc6fcb4388a7beb3598ef9458a2ea767ae2af5  cdsp.b00
++21ea04cac4243de740ab372f35a80c44539009c65e2bbc3ebcd07971d3d64470  cdsp.b01
++fbe7e5e1350be34553bb812e8bd061bff2afb0d6a7e56b75bde865970968002f  cdsp.b02
++bff83ab346bf33936c09e794fa020696fc2aa5fdb1cbc3d687d2ee2f59166807  cdsp.b03
++1e5d0406bde02976da20c1c010470fe93cf9eb2c806ba0093849c31042b715d1  cdsp.b04
++3f66f074b6a9a6c1957dcd79d041f2e4b57c00255a5a6970e17bd2d18fdf14d1  cdsp.b05
++f5a0d4317d1cee84dd8e11074a503c91a570ea2f6322ba57c9688cf6f87acff3  cdsp.b06
++0135cfa2c057fa57822b967ad1fb1a0e06d7ead3926ad59bd6fdde5ba86fa106  cdsp.b07
++8538ba8421f1c2445c983165adc199f6782b54cc5142061740cbaf80f5df0d66  cdsp.b08
++8ebb4eedf2e3d9b057943fe861f3827f9417d00d3fe9b9bc4b5279eb185242b7  cdsp.b09
++c2f42a153af27a49f0834fb38ee101250901658798ed870913135792251a49ce  cdsp.b10
++0db8470882a4bc4b9a285f3b301d7f4ac728cf6e964ecfd684a84a13edd3fa54  cdsp.b11
++2c794e616381329780054cead7f34c45a4d6a1df8c1ed9aeadc7188b79642ec3  cdsp.b12
++1864192329313a01b65ad9c4348230cf9680d51c58875af9c9a045b4dc83fbb3  cdsp.b13
++f1964df0b34b70b160d4d850ed9f9c10253347fa92ab74ad0ea203ca60dc0d7e  cdsp.b14
++8da83a57ed2defbf6aa478b5d98f5c08b9ae5005378a164b91b95b6acfd67521  cdsp.b15
++2a397154e0776d68186ced21fb1ef0ac668e409ca928ce07595a1a0a6cd2d0e1  cdsp.mdt
++6d01cd7dce745204d5de20efe57e2511149ca2a5b48ee562fbedefda573ca465  cdspr.jsn
++418fd42ee31ae738a601869231cf69d071365471b5a7f3dcf38fd3dea1699aa8  modem.b00
++62dd09eb1d8655578bfa42f311b86cb1fd20244bab4cfa9256fcbd653cde3c54  modem.b01
++930606bd1d89798c0ef3f69dc34a101913ceb0603ccfe53a18b97f8003575cfb  modem.b02
++e878b6efe25435d361d2ee9f171481eae1f2834fa558ff3943a2da9505724e03  modem.b03
++8df9c206524f7f758ed147d0042e0d1b400954b2e6d7ef62135e39bd3d48ee79  modem.b04
++095c99fab727f35182c219b073475fff74e64ad594c64fdb696414ab84d2cd43  modem.b05
++0effcd6c5f0b0b828fc191a9698bb7b84389e67c5bc18b7116ffd1e996fd56a2  modem.b06
++45ec6cef0500582cff436715a0944ab8f832d50b7dd1925890f45258439d4e35  modem.b07
++42fdb985d3868c00698083c035241a266818eedf84d6191a70f41a6c9ac32886  modem.b08
++171e3f8f8b6cce7615ba03930f9a70d7d7cd0f8384d5f8fc95f8840383c57868  modem.b09
++b9ab516432d98b740c11830b746ab73c3e40a65955f0650897054efafee00c92  modem.b10
++36bec7e638d94522661dad18087ea9ccb244aad73d2e38ec0f25f473df006da0  modem.b11
++54d3dc3d8a9b74cf79e77d6f7d4da0a994e8f08c17c253bc25e16a59f9df3843  modem.b12
++ea83a0ba676d733cf4a71d03a9e525c7782d8baddcc443c8b7b5ce92de5a8a8c  modem.b13
++c70a620d3fb16e51dda583b4acd75c64d5bfe97b14d1020f6bd263d7fa27e73e  modem.b14
++d95e882006259db0db122e713baace8e07b08f2220203c7dc6752da56cdf64f6  modem.b16
++803eb71bd78dcbff8a98ee0192d1b6ae5b5c3abc3945efcedb2a4f8aef84ec92  modem.b17
++46f0c1d8f6993ad95d33a59b6bf586f1ae51880dbc6f1d0e2ce6f039ad55786c  modem.b18
++9062c0067f94e43099c1f60d0ed33d574f75716848924cd1aac0c386f06489ce  modem.b19
++a696b15cd68d1d22816a92b37b8f1a64052baddf453f47403e5e6c952b821956  modem.b20
++2697eee0a9d363b023a4b4a44995dd789986a2d2aebad163c73442aa56dcae4c  modem.b21
++feba930ee761b34e6041c8d55db3e466202bee52efc5a7aad3d5fcfd173b69b1  modem.b23
++3cbde0b8fd24ec5bf82dc26b48cb548b8867ad95ed32b5a4cb0c224909d5f59c  modem.b24
++10da46edef963cd043f3ee29c062b0bba6e2a307afff3fefaf26cf32855eea85  modem.b25
++5469e6c765ab97973f6d98590cdb3d3666afc128dceedd9987a6ba7d1621808e  modem.b26
++b52ab72ddf0ce06d52d990663e022a0c7e78a6733cbf6ed97315d640f84a8f6e  modem.b27
++58f70d5c016f3f88bde9d65275307891a2851880b76ea991bfd10c9608320b87  modem.b28
++962cc16a60c35d3d1db23f67e400fb1db36f0b2adeb23e93694ba028a4790492  modem.mdt
++07138bd0e249fa43db4eeb1a4516037db3bfe4bb88285e8c36f594be2b2a4b43  modemr.jsn
++14a6185097b3fd89fcae819524413ed0760a6742ddf6a6ff5209879db314e748  wpss.b00
++03636473b38a7d01e2624f90ba3e7989d381f5dc672f2adc07e794ace71bc50c  wpss.b01
++1403d40132969aacab95f9748d9f2301fd66cf16065d4c18fd06fce8f1391400  wpss.b02
++92d5170c65c30d63942a025046ab8b32367cc60ad6277b032a8b8acc1e58d516  wpss.b03
++b6346d2f7e63c5c7589b011c87e41bbff5f8589dbe5530ec05689a01c3ecde61  wpss.b04
++27e967c85147d3db45e81e5fb2598680b55fbe1e6aff02a57330687648278379  wpss.b05
++8c43765e1a6592ebc40db9d1dff3213dd6d0744c50d7ce96c9cdb9c5d5cf6377  wpss.b06
++c12b7f1077e5babda11515e075af58c0112f5b0842413d6098a28ac338d7c852  wpss.b07
++a4d54cb152575a5c39dde79f07b24fb9229cd02a4ffa6e58a7ec5cab7bca42db  wpss.mdt
+diff --git a/devices/fp5/device.toml b/devices/fp5/device.toml
+new file mode 100644
+index 0000000..7968861
+--- /dev/null
++++ b/devices/fp5/device.toml
+@@ -0,0 +1,17 @@
++# Fairphone 5.
++codename = "fp5"
++model = "Fairphone 5"
++chassis = "handset"
++soc = "qcm6490"
++dtb = "qcom/qcm6490-fairphone-fp5.dtb"
++
++[display]
++panel = "fairphone,fp5-rm692e5-boe"
++resolution = [1224, 2700]
++refresh_hz = [90]
++
++[touch]
++controller = "goodix,gt9897"
++
++[haptics]
++actuator = "Awinic AW86927"

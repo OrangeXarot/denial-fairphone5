@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 00:59:25 +0100
+Subject: [PATCH] arm64: dts: qcom: qcm6490-fairphone-fp5: keep the boot
+ display until msm
+
+msm_mdss resets the display block as it probes, unless the board
+describes a boot display. On this phone msm then waits for the
+DisplayPort controller, whose bridge needs the ADSP's Type-C service: in
+the boot userspace, which starts no ADSP, for good. Name the splash
+memory, so that the reset waits for msm to take the display over.
+
+The boot framebuffer holds the display clocks and power meanwhile, as on
+the Nothing Phone 1 and the Motorola Edge 2021: the drivers that probe
+turn them on and off again under the picture.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts b/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts
+index 6c19225e2..a080ac416 100644
+--- a/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts
++++ b/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts
+@@ -103,7 +103,13 @@ framebuffer {
+ 			height = <2700>;
+ 			stride = <(1224 * 4)>;
+ 			format = "a8r8g8b8";
+-			clocks = <&gcc GCC_DISP_HF_AXI_CLK>;
++			clocks = <&gcc GCC_DISP_HF_AXI_CLK>,
++				 <&dispcc DISP_CC_MDSS_MDP_CLK>,
++				 <&dispcc DISP_CC_MDSS_BYTE0_CLK>,
++				 <&dispcc DISP_CC_MDSS_BYTE0_INTF_CLK>,
++				 <&dispcc DISP_CC_MDSS_PCLK0_CLK>,
++				 <&dispcc DISP_CC_MDSS_VSYNC_CLK>;
++			power-domains = <&dispcc DISP_CC_MDSS_CORE_GDSC>;
+ 			vci-supply = <&vreg_oled_vci>;
+ 			dvdd-supply = <&vreg_oled_dvdd>;
+ 		};
+@@ -1145,6 +1151,12 @@ &lpass_va_macro {
+ };
+ 
+ &mdss {
++	/*
++	 * The bootloader's picture stays until msm has its own. msm waits for
++	 * the DisplayPort controller, which waits for the ADSP's Type-C
++	 * service: never in the boot userspace, seconds in the system.
++	 */
++	memory-region = <&cont_splash_mem>;
+ 	status = "okay";
+ };
+ 

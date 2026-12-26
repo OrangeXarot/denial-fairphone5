@@ -1,0 +1,30 @@
+# Resident FocalTech FT9362 fingerprint session: keeps the signed app loaded,
+# so that a touch is matched at once, and the sensor asleep between requests.
+[Unit]
+Description=FocalTech FT9362 fingerprint session
+Requires=qseecom-secure-storage.service
+After=qseecom-secure-storage.service systemd-tmpfiles-setup.service
+Before=fprintd.service
+ConditionPathExists=/dev/tee_fp
+ConditionPathExists=/dev/qseecom_app
+ConditionPathExists=/usr/lib/modules/%v/firmware/qcom/qcm6490/fairphone5/dsp/focal32.mdt
+
+[Service]
+Type=notify
+ExecStart=/usr/lib/phonewave-fingerprint/focaltech-worker serve /usr/lib/modules/%v/firmware/qcom/qcm6490/fairphone5/dsp/focal32.mdt
+WatchdogSec=30
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=5
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+ReadWritePaths=/run/phonewave-fingerprint
+DevicePolicy=closed
+DeviceAllow=/dev/tee_fp rw
+DeviceAllow=/dev/qseecom_app rw
+CapabilityBoundingSet=CAP_SYS_ADMIN
+
+[Install]
+WantedBy=multi-user.target

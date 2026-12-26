@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 19:21:20 +0100
+Subject: [PATCH] devices: add the Fairphone 5
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ devices/fp5/device        |  5 +++++
+ devices/fp5/kernel.config | 33 +++++++++++++++++++++++++++++++++
+ 2 files changed, 38 insertions(+)
+ create mode 100644 devices/fp5/device
+ create mode 100644 devices/fp5/kernel.config
+
+diff --git a/devices/fp5/device b/devices/fp5/device
+new file mode 100644
+index 000000000..1938cad3c
+--- /dev/null
++++ b/devices/fp5/device
+@@ -0,0 +1,5 @@
++# Fairphone 5
++name='Fairphone 5'
++vendor=qcom
++soc=sm7325
++boot=android-gki
+diff --git a/devices/fp5/kernel.config b/devices/fp5/kernel.config
+new file mode 100644
+index 000000000..73861d946
+--- /dev/null
++++ b/devices/fp5/kernel.config
+@@ -0,0 +1,33 @@
++# SPDX-License-Identifier: GPL-2.0
++#
++# Fairphone 5 (QCM6490, the SM7325's long-life version)
++CONFIG_BUILTIN_DTB_NAME="qcom/qcm6490-fairphone-fp5"
++
++# Bring-up: the boot log on the screen until /init. Goes once the phone boots.
++CONFIG_FRAMEBUFFER_CONSOLE=y
++
++# The boot userspace has no modules: what it needs before the root
++# filesystem is mounted is built in.
++CONFIG_OVERLAY_FS=y
++CONFIG_SPI_QCOM_GENI=y
++
++# The panel, built in: the boot userspace draws before any module loads.
++CONFIG_DRM_PANEL_RAYDIUM_RM692E5=y
++
++# Type-C: the SBU / audio mux (OCP96011) and the USB 3 redriver
++CONFIG_TYPEC_MUX_FSA4480=y
++CONFIG_TYPEC_MUX_PTN36502=y
++
++CONFIG_TOUCHSCREEN_GOODIX_BERLIN_SPI=m
++CONFIG_INPUT_AW86927=m
++CONFIG_SND_SOC_AW88261=m
++# Voice calls: the modem's audio through the DSP's voice services
++CONFIG_SND_SOC_QDSP6_Q6VOICE=m
++
++# Cameras: camcc built in so its GDSCs exist when the CCI probes
++CONFIG_SC_CAMCC_7280=y
++CONFIG_VIDEO_S5KJN1=m
++CONFIG_MFD_QCOM_PM8008=m
++CONFIG_REGULATOR_QCOM_PM8008=m
++# The camera modules' calibration EEPROMs
++CONFIG_EEPROM_AT24=m

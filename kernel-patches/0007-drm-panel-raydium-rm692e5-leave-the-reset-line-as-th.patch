@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 00:59:24 +0100
+Subject: [PATCH] drm/panel: raydium-rm692e5: leave the reset line as the
+ bootloader set it
+
+The probe drove the panel's reset line active. Where msm cannot bind yet,
+as on the Fairphone 5 until the DisplayPort controller's Type-C bridge is
+there, that blanks the bootloader's framebuffer and nothing replaces it:
+the boot userspace drew its screen on a panel held in reset.
+
+Request the line as it is, and drive it from the first prepare on.
+
+Seen on a Fairphone 5: the text was in the framebuffer's memory, the panel
+black, and gpio44, the reset line, an output at low.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/panel/panel-raydium-rm692e5.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-raydium-rm692e5.c b/drivers/gpu/drm/panel/panel-raydium-rm692e5.c
+index 8e9484768..3f5d73d74 100644
+--- a/drivers/gpu/drm/panel/panel-raydium-rm692e5.c
++++ b/drivers/gpu/drm/panel/panel-raydium-rm692e5.c
+@@ -32,7 +32,7 @@ static inline struct rm692e5_panel *to_rm692e5_panel(struct drm_panel *panel)
+ 
+ static void rm692e5_reset(struct rm692e5_panel *ctx)
+ {
+-	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
++	gpiod_direction_output(ctx->reset_gpio, 0);
+ 	usleep_range(10000, 11000);
+ 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+ 	usleep_range(5000, 6000);
+@@ -295,7 +295,11 @@ static int rm692e5_probe(struct mipi_dsi_device *dsi)
+ 	if (ret < 0)
+ 		return dev_err_probe(dev, ret, "Failed to get regulators\n");
+ 
+-	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
++	/*
++	 * As the bootloader left it: asserting reset here blanks the picture it
++	 * shows, long before the display driver has one of its own.
++	 */
++	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
+ 	if (IS_ERR(ctx->reset_gpio))
+ 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
+ 				     "Failed to get reset-gpios\n");

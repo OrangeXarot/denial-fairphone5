@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:19:03 +0100
+Subject: [PATCH] media: i2c: imx800: let the gain reach the sensor's maximum
+
+The gain is 16384 / (16384 - code), and the sensor's own limit registers
+(0x0084 to 0x0093) give codes 0 to 16128, 64x. The driver stopped at 978,
+the limit of sensors that count to 1024, which is only 1.06x here, so
+pictures indoors came out nearly black.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/i2c/imx800.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/media/i2c/imx800.c b/drivers/media/i2c/imx800.c
+index bf10256f1..b97bcb7af 100644
+--- a/drivers/media/i2c/imx800.c
++++ b/drivers/media/i2c/imx800.c
+@@ -41,7 +41,7 @@
+ /* Analog gain control */
+ #define IMX800_REG_AGAIN	0x0204
+ #define IMX800_AGAIN_MIN	0
+-#define IMX800_AGAIN_MAX	978
++#define IMX800_AGAIN_MAX	16128
+ #define IMX800_AGAIN_STEP	1
+ #define IMX800_AGAIN_DEFAULT	0
+ 

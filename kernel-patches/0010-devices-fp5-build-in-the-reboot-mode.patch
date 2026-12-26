@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 01:40:55 +0100
+Subject: [PATCH] devices: fp5: build in the reboot mode
+
+The rescue loads no modules, so "fastboot reboot bootloader" only
+restarted into the rescue. From the bootloader one can make the slot
+active again once its unmarked starts are used up.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ devices/fp5/kernel.config | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/devices/fp5/kernel.config b/devices/fp5/kernel.config
+index 73861d946..1f2dffe9d 100644
+--- a/devices/fp5/kernel.config
++++ b/devices/fp5/kernel.config
+@@ -11,6 +11,9 @@ CONFIG_FRAMEBUFFER_CONSOLE=y
+ CONFIG_OVERLAY_FS=y
+ CONFIG_SPI_QCOM_GENI=y
+ 
++# Reboot into fastboot from Linux and the module-less rescue ramdisk.
++CONFIG_NVMEM_REBOOT_MODE=y
++
+ # The panel, built in: the boot userspace draws before any module loads.
+ CONFIG_DRM_PANEL_RAYDIUM_RM692E5=y
+ 

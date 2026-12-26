@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:57:29 +0100
+Subject: [PATCH] firmware: qcom: qseecom_app: Return a request the app answers
+ in
+
+FocalTech's fingerprint app writes its result and its reply over the
+request it was handed; the response buffer only carries its log. The
+request is a copy, so the answer was lost. Turn the reserved word of a
+send into flags and copy the request back for a caller that asks.
+
+That the app answers there was found by Marcus Ramberg.
+
+Link: https://github.com/marcusramberg/fp5-fingerprint-tools
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/firmware/qcom/qcom_qseecom_app.c | 8 ++++++--
+ include/uapi/linux/qcom_qseecom.h        | 8 +++++++-
+ 2 files changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/firmware/qcom/qcom_qseecom_app.c b/drivers/firmware/qcom/qcom_qseecom_app.c
+index de9c5b18f..7331cd227 100644
+--- a/drivers/firmware/qcom/qcom_qseecom_app.c
++++ b/drivers/firmware/qcom/qcom_qseecom_app.c
+@@ -252,7 +252,8 @@ static long qseecom_ioc_send(void __user *argp)
+ 
+ 	if (copy_from_user(&send, argp, sizeof(send)))
+ 		return -EFAULT;
+-	if (send.reserved || !send.app_id || !send.req_len || !send.rsp_len)
++	if ((send.flags & ~QCOM_QSEECOM_SEND_REQ_INOUT) || !send.app_id ||
++	    !send.req_len || !send.rsp_len)
+ 		return -EINVAL;
+ 	if (send.req_len > QCOM_QSEECOM_MAX_SEND_BUF ||
+ 	    send.rsp_len > QCOM_QSEECOM_MAX_SEND_BUF)
+@@ -283,6 +284,9 @@ static long qseecom_ioc_send(void __user *argp)
+ 	if (!ret && copy_to_user(u64_to_user_ptr(send.rsp_ptr),
+ 				 rsp, send.rsp_len))
+ 		ret = -EFAULT;
++	if (!ret && (send.flags & QCOM_QSEECOM_SEND_REQ_INOUT) &&
++	    copy_to_user(u64_to_user_ptr(send.req_ptr), buf, send.req_len))
++		ret = -EFAULT;
+ 
+ out:
+ 	memzero_explicit(buf, total);
+@@ -351,7 +355,7 @@ static long qseecom_ioc_send_data(void __user *argp)
+ 
+ 	if (copy_from_user(&sd, argp, sizeof(sd)))
+ 		return -EFAULT;
+-	if (sd.send.reserved || !sd.send.app_id || sd.send.req_len < sizeof(u32) ||
++	if (sd.send.flags || !sd.send.app_id || sd.send.req_len < sizeof(u32) ||
+ 	    !sd.send.rsp_len || !sd.data_len)
+ 		return -EINVAL;
+ 	if (sd.send.req_len > QCOM_QSEECOM_MAX_SEND_BUF ||
+diff --git a/include/uapi/linux/qcom_qseecom.h b/include/uapi/linux/qcom_qseecom.h
+index ee9d0f78c..4445441a4 100644
+--- a/include/uapi/linux/qcom_qseecom.h
++++ b/include/uapi/linux/qcom_qseecom.h
+@@ -20,11 +20,17 @@ struct qcom_qseecom_lookup {
+ 	__u32 reserved;
+ };
+ 
++/*
++ * The application answers in the request: copy it back after the call. Without
++ * the flag only the response is returned.
++ */
++#define QCOM_QSEECOM_SEND_REQ_INOUT	(1U << 0)
++
+ struct qcom_qseecom_send {
+ 	__u32 app_id;
+ 	__u32 req_len;
+ 	__u32 rsp_len;
+-	__u32 reserved;
++	__u32 flags;	/* QCOM_QSEECOM_SEND_*; must be 0 in a SEND_DATA */
+ 	__u64 req_ptr;
+ 	__u64 rsp_ptr;
+ };

@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 04:35:47 +0100
+Subject: [PATCH] media: iris: isolate the SC7280 encoder's ARP buffer
+
+Starting an encode on the Fairphone 5 resets the phone from below Linux,
+with nothing logged. The Nothing Phone (1), with the same chip, does the
+same. On the SM8350, which has this VPU too, the encoder firmware reaches
+the ARP buffer through the secure non-pixel stream, which had no context.
+
+Use the SM8450's isolated ARP buffer. Without its context only the decoder
+is offered.
+
+Link: https://github.com/LuCiLuna/oneplus9pro-arch/issues/4
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/platform/qcom/iris/iris_platform_vpu2.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_platform_vpu2.c b/drivers/media/platform/qcom/iris/iris_platform_vpu2.c
+index 4e4fa80d6..3c014dc99 100644
+--- a/drivers/media/platform/qcom/iris/iris_platform_vpu2.c
++++ b/drivers/media/platform/qcom/iris/iris_platform_vpu2.c
+@@ -187,6 +187,7 @@ const struct iris_platform_data sc7280_data = {
+ 	.tz_cp_config_data_size = ARRAY_SIZE(tz_cp_config_vpu2),
+ 	.num_vpp_pipe = 1,
+ 	.no_aon = true,
++	.isolated_arp = true,
+ 	.wd_intr_mask = WRAPPER_INTR_STATUS_A2HWD_BMSK,
+ 	.icc_ib_multiplier = 1,
+ 	.max_session_count = 16,

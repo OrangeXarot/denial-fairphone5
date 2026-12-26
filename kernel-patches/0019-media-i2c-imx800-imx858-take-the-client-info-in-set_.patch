@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:03:05 +0100
+Subject: [PATCH] media: i2c: imx800, imx858: take the client info in set_fmt
+
+The pad operation gained a client info argument after these drivers were
+written, and they no longer build without it.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/i2c/imx800.c | 4 +++-
+ drivers/media/i2c/imx858.c | 4 +++-
+ 2 files changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/i2c/imx800.c b/drivers/media/i2c/imx800.c
+index a2925b019..bf10256f1 100644
+--- a/drivers/media/i2c/imx800.c
++++ b/drivers/media/i2c/imx800.c
+@@ -808,12 +808,14 @@ static int imx800_get_pad_format(struct v4l2_subdev *sd,
+ /**
+  * imx800_set_pad_format() - Set subdevice pad format
+  * @sd: pointer to imx800 V4L2 sub-device structure
++ * @ci: subdevice client info
+  * @sd_state: V4L2 sub-device configuration
+  * @fmt: V4L2 sub-device format need to be set
+  *
+  * Return: 0 if successful, error code otherwise.
+  */
+ static int imx800_set_pad_format(struct v4l2_subdev *sd,
++				 const struct v4l2_subdev_client_info *ci,
+ 				 struct v4l2_subdev_state *sd_state,
+ 				 struct v4l2_subdev_format *fmt)
+ {
+@@ -858,7 +860,7 @@ static int imx800_init_state(struct v4l2_subdev *sd,
+ 	fmt.which = sd_state ? V4L2_SUBDEV_FORMAT_TRY : V4L2_SUBDEV_FORMAT_ACTIVE;
+ 	imx800_fill_pad_format(imx800, &supported_mode, &fmt);
+ 
+-	return imx800_set_pad_format(sd, sd_state, &fmt);
++	return imx800_set_pad_format(sd, NULL, sd_state, &fmt);
+ }
+ 
+ /**
+diff --git a/drivers/media/i2c/imx858.c b/drivers/media/i2c/imx858.c
+index 8f4d1e386..ea73c1b17 100644
+--- a/drivers/media/i2c/imx858.c
++++ b/drivers/media/i2c/imx858.c
+@@ -749,12 +749,14 @@ static int imx858_get_pad_format(struct v4l2_subdev *sd,
+ /**
+  * imx858_set_pad_format() - Set subdevice pad format
+  * @sd: pointer to imx858 V4L2 sub-device structure
++ * @ci: subdevice client info
+  * @sd_state: V4L2 sub-device configuration
+  * @fmt: V4L2 sub-device format need to be set
+  *
+  * Return: 0 if successful, error code otherwise.
+  */
+ static int imx858_set_pad_format(struct v4l2_subdev *sd,
++				 const struct v4l2_subdev_client_info *ci,
+ 				 struct v4l2_subdev_state *sd_state,
+ 				 struct v4l2_subdev_format *fmt)
+ {
+@@ -799,7 +801,7 @@ static int imx858_init_state(struct v4l2_subdev *sd,
+ 	fmt.which = sd_state ? V4L2_SUBDEV_FORMAT_TRY : V4L2_SUBDEV_FORMAT_ACTIVE;
+ 	imx858_fill_pad_format(imx858, &supported_mode, &fmt);
+ 
+-	return imx858_set_pad_format(sd, sd_state, &fmt);
++	return imx858_set_pad_format(sd, NULL, sd_state, &fmt);
+ }
+ 
+ /**

@@ -1,0 +1,1584 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 04:53:08 +0100
+Subject: [PATCH] fingerprint: Add the FocalTech FT9362
+
+The Fairphone 5's sensor in the power button. focaltech-worker loads the
+signed app focal32 from the modem partition through /dev/qseecom_app and
+serves the helper's enroll, verify, list and delete.
+
+A print enrolled in 12 touches survived reloading the app and matched 5 of
+5 touches; 5 of 5 of another finger were refused.
+
+The app's messages and the order it wants them in are from Marcus
+Ramberg's libfprint driver (LGPL-2.1-or-later).
+
+Link: https://github.com/marcusramberg/libfprint
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ image/recipes/fingerprint-phonewave/PKGBUILD  |    9 +-
+ services/fingerprint/README.md                |    1 +
+ .../fingerprint/focaltech/focaltech-packets.h |  162 +++
+ .../fingerprint/focaltech/focaltech-worker.c  | 1119 +++++++++++++++++
+ .../system/focaltech-resident.service         |   30 +
+ services/fingerprint/focaltech/test-packets.c |   63 +
+ services/fingerprint/tail-units               |    1 +
+ .../uff/include/linux/qcom_qseecom.h          |   49 +-
+ services/fingerprint/uff/libfprint/uff.c      |    2 +
+ 9 files changed, 1432 insertions(+), 4 deletions(-)
+ create mode 100644 services/fingerprint/focaltech/focaltech-packets.h
+ create mode 100644 services/fingerprint/focaltech/focaltech-worker.c
+ create mode 100644 services/fingerprint/focaltech/system/focaltech-resident.service
+ create mode 100644 services/fingerprint/focaltech/test-packets.c
+
+diff --git a/image/recipes/fingerprint-phonewave/PKGBUILD b/image/recipes/fingerprint-phonewave/PKGBUILD
+index d640455..3a93783 100644
+--- a/image/recipes/fingerprint-phonewave/PKGBUILD
++++ b/image/recipes/fingerprint-phonewave/PKGBUILD
+@@ -194,6 +194,8 @@ build() {
+     "$_src/fpc/fpc-qtee-worker.c" "$out/libqcomtee.a" "$out/libqcbor.a" -o "$out/fpc-qtee-worker"
+   aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static -I"$include" \
+     "$_src/gf3626/gf3626-worker.c" -o "$out/gf3626-worker"
++  aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static -I"$include" \
++    "$_src/focaltech/focaltech-worker.c" -o "$out/focaltech-worker"
+   aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static -pthread \
+     "$_src/fpc/beanpod-daemon.c" -o "$out/beanpod-daemon"
+   aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 -g -static \
+@@ -229,11 +231,12 @@ build() {
+   "${cc[@]}" "$_src/g6/test-packets.c" -o "$tests/test-g6-packets"
+   "${cc[@]}" "$_src/g3s/test-packets.c" -o "$tests/test-g3s-packets"
+   "${cc[@]}" "$_src/gf3626/test-packets.c" -o "$tests/test-gf3626-packets"
++  "${cc[@]}" "$_src/focaltech/test-packets.c" -o "$tests/test-focaltech-packets"
+   for t in test_gatekeeper_worker test_gatekeeper_trusty test_gatekeeper_qseecom; do
+     "${cc[@]}" "$_src/gatekeeper/$t.c" -o "$tests/$t"
+   done
+   "${cc[@]}" "$_src/goodix/test_secure_storage.c" "$_src/goodix/secure-storage.c" -o "$tests/test_secure_storage"
+-  for t in test-files test-protocol test-wire test-contact test-g6-packets test-g3s-packets test-gf3626-packets test_gatekeeper_worker test_gatekeeper_trusty test_gatekeeper_qseecom; do
++  for t in test-files test-protocol test-wire test-contact test-g6-packets test-g3s-packets test-gf3626-packets test-focaltech-packets test_gatekeeper_worker test_gatekeeper_trusty test_gatekeeper_qseecom; do
+     ASAN_OPTIONS=detect_leaks=0 "$tests/$t" > /dev/null
+   done
+   rm -rf "$tests/secure-storage-fixture"
+@@ -260,7 +263,7 @@ package_fingerprint-phonewave() {
+   install -Dm755 "helper-target/$TARGET/release/phonewave-fingerprint-helper" "$lib/helper"
+   install -Dm755 "$_src/uff/calibration" "$lib/calibration"
+   install -Dm755 uff/uff-worker uff/goodix-worker uff/goodix-sz-worker uff/jiiov-worker uff/g6-worker uff/g3s-worker \
+-    uff/fpc-worker uff/fpc-qtee-worker uff/gf3626-worker uff/trustonic-daemon uff/beanpod-daemon uff/presentation uff/touch \
++    uff/fpc-worker uff/fpc-qtee-worker uff/gf3626-worker uff/focaltech-worker uff/trustonic-daemon uff/beanpod-daemon uff/presentation uff/touch \
+     uff/goodix-gatekeeper-worker uff/goodix-secure-storage uff/qseecom-gatekeeper-worker uff/qseecom-secure-storage \
+     uff/trusty-gatekeeper-worker uff/trustonic-gatekeeper-worker uff/beanpod-gatekeeper-worker -t "$lib"
+   # The units below run on the phones whose boot tail asks for them:
+@@ -276,7 +279,7 @@ package_fingerprint-phonewave() {
+     -t "$pkgdir/usr/lib/systemd/system"
+   # Beanpod TEE daemon and resident sessions, for MediaTek Beanpod iSEE and Qualcomm QTEE FPC devices.
+   install -Dm644 "$_src"/fpc/system/{beanpod-daemon.service,fpc-resident.service,fpc-qtee-resident.service} \
+-    "$_src/gf3626/system/gf3626-resident.service" \
++    "$_src/gf3626/system/gf3626-resident.service" "$_src/focaltech/system/focaltech-resident.service" \
+     -t "$pkgdir/usr/lib/systemd/system"
+   # Trusty's, Trustonic's, Beanpod's, and QSEECOM's PIN providers.
+   install -Dm644 "$_src"/gatekeeper/system/{trusty-gatekeeper.socket,trusty-gatekeeper@.service,trustonic-gatekeeper.socket,trustonic-gatekeeper@.service,beanpod-gatekeeper.socket,beanpod-gatekeeper@.service,qseecom-secure-storage.service,qseecom-gatekeeper.socket,qseecom-gatekeeper@.service} \
+diff --git a/services/fingerprint/README.md b/services/fingerprint/README.md
+index 4b3f0a4..be3c8b5 100644
+--- a/services/fingerprint/README.md
++++ b/services/fingerprint/README.md
+@@ -14,6 +14,7 @@ each sensor family and the contact children.
+ | [`jiiov`](jiiov) | JIIOV JV0307 optical | `ancapp64` | `roadstr` |
+ | [`g6`](g6) | Goodix G6 optical, in Trusty | `g6.app` | `oriole` |
+ | [`fpc`](fpc) | FPC1542 side capacitive, in Beanpod iSEE TEE | `7778c03f...ta` | `pissarro` |
++| [`focaltech`](focaltech) | FocalTech FT9362 capacitive in the power button, over legacy QSEECOM | `focal32` | `fp5` |
+ 
+ `uff/` also holds what every phone shares: the libfprint driver and its
+ patches, the helper, the presentation and touch contact clients, the
+diff --git a/services/fingerprint/focaltech/focaltech-packets.h b/services/fingerprint/focaltech/focaltech-packets.h
+new file mode 100644
+index 0000000..834bfe3
+--- /dev/null
++++ b/services/fingerprint/focaltech/focaltech-packets.h
+@@ -0,0 +1,162 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* The FocalTech trusted app's messages (focal32, FT9362): a 16-byte header
++ * and a payload in one buffer, where the app also answers. The format, the
++ * command order and what the answers mean are Marcus Ramberg's work on the
++ * Fairphone 5 (https://github.com/marcusramberg/libfprint, focaltechqsee).
++ *
++ *	+0x00  u32  command; the app sets bit 31 when it has handled it
++ *	+0x04  u32  payload length
++ *	+0x08  s32  result
++ *	+0x10       payload */
++#ifndef FOCALTECH_PACKETS_H
++#define FOCALTECH_PACKETS_H
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++#define FT_HEADER		0x10u
++#define FT_ANSWERED		0x80000000u
++/* The app takes this as the space it may work in, not the message's length. */
++#define FT_REQUEST_SIZE		0x1000u
++/* Where the app writes its log; the size of the stock client's. */
++#define FT_LOG_SIZE		0x8040u
++
++enum {
++	FT_INIT			= 0x1004,
++	FT_INIT_SPI		= 0x1006,
++	FT_FREE_SPI		= 0x1007,
++	FT_SET_SPI_SPEED	= 0x1008,
++	FT_PROBE_DEVICE		= 0x100a,
++	FT_INIT_DEVICE		= 0x100b,
++	FT_SYNC_CONFIG		= 0x100d,
++	FT_SYNC_STATISTICS	= 0x100e,	/* enrollment writes into what this sets up */
++	FT_START_SCANNING	= 0x1012,
++	FT_CAPTURE_IMAGE	= 0x1013,
++	FT_SAVE_DATA		= 0x1014,
++	FT_REPORT_EVENT		= 0x1017,
++	FT_WORK_MODE		= 0x101f,
++	FT_PRE_ENROLL		= 0x2000,
++	FT_ENROLL		= 0x2001,
++	FT_POST_ENROLL		= 0x2002,
++	FT_CANCEL		= 0x2004,
++	FT_ENUMERATE		= 0x2005,
++	FT_REMOVE		= 0x2006,
++	FT_SET_ACTIVE_GROUP	= 0x2007,
++	FT_AUTHENTICATE		= 0x2008,
++};
++
++#define FT_LEN_STATISTICS	0x230u
++#define FT_LEN_SCANNING		0x30u
++#define FT_LEN_CAPTURE		0x24u
++#define FT_LEN_EVENT		0x2e0u
++#define FT_LEN_ENROLL		0x4au
++#define FT_LEN_AUTHENTICATE	0x0eu
++#define FT_LEN_ENUMERATE	0x40u	/* the answer; the request is a word */
++
++#define FT_MODE_SLEEP		0u
++#define FT_MODE_FINGER_DOWN	1u
++#define FT_MODE_FINGER_UP	2u
++#define FT_EVENT_FINGER_DOWN	5u
++/* SAVE_DATA's mask; with 0 only the calibration is saved. */
++#define FT_SAVE_ALL		0x60000000u
++
++/* An event's answer: what the app was armed for, and its verdict. */
++#define FT_ARMED_ENROLL		1u
++#define FT_ARMED_IDENTIFY	2u
++#define FT_IDENTIFY_MATCHED	0u
++#define FT_IDENTIFY_UNKNOWN	2u	/* with result -11 */
++
++struct ft_event {
++	uint32_t outcome, armed;
++	uint32_t finger;	/* only on a match */
++	uint32_t remaining;	/* only while enrolling */
++};
++
++static inline void ft_put32(uint8_t *p, uint32_t v)
++{
++	memcpy(p, &v, 4);
++}
++
++static inline uint32_t ft_get32(const uint8_t *p)
++{
++	uint32_t v;
++	memcpy(&v, p, 4);
++	return v;
++}
++
++/* Stage a command. Bytes past the message stay as the app left them. */
++static inline int ft_encode(uint8_t req[FT_REQUEST_SIZE], uint32_t cmd, const void *payload,
++			    size_t len, size_t answer)
++{
++	size_t used = len > answer ? len : answer;
++
++	if (used > FT_REQUEST_SIZE - FT_HEADER)
++		return -1;
++	memset(req, 0, FT_HEADER + used);
++	ft_put32(req, cmd);
++	ft_put32(req + 4, (uint32_t)len);
++	if (len)
++		memcpy(req + FT_HEADER, payload, len);
++	return 0;
++}
++
++/* 0 when the app handled cmd; its own verdict is in *result. */
++static inline int ft_decode(const uint8_t req[FT_REQUEST_SIZE], uint32_t cmd, int32_t *result)
++{
++	if (ft_get32(req) != (cmd | FT_ANSWERED))
++		return -1;
++	*result = (int32_t)ft_get32(req + 8);
++	return 0;
++}
++
++static inline void ft_build_capture(uint8_t p[FT_LEN_CAPTURE])
++{
++	memset(p, 0, FT_LEN_CAPTURE);
++	/* +0x00: reset the sensor first. It takes longer than a touch. */
++	ft_put32(p + 0x0c, 1);
++	ft_put32(p + 0x10, 1);
++	ft_put32(p + 0x1c, 0xc0040002u);
++}
++
++static inline void ft_build_event(uint8_t p[FT_LEN_EVENT], uint32_t event)
++{
++	memset(p, 0, FT_LEN_EVENT);
++	ft_put32(p + 0x04, event);
++	ft_put32(p + 0x2d8, 4);
++}
++
++/* A hardware auth token follows at +0x38: never read or logged. */
++static inline struct ft_event ft_parse_event(const uint8_t p[FT_LEN_EVENT])
++{
++	return (struct ft_event){
++		.outcome = ft_get32(p),
++		.armed = ft_get32(p + 0x08),
++		.finger = ft_get32(p + 0x10),
++		.remaining = ft_get32(p + 0x24),
++	};
++}
++
++static inline size_t ft_build_group(uint8_t *p, size_t cap, uint32_t group, const char *path)
++{
++	size_t n = strlen(path) + 1;
++
++	if (n + 4 > cap)
++		return 0;
++	ft_put32(p, group);
++	memcpy(p + 4, path, n);
++	return n + 4;
++}
++
++/* The stored ids, 8 bytes apart; -1 when there are more than max. */
++static inline int ft_parse_enumerate(const uint8_t p[FT_LEN_ENUMERATE], uint32_t *ids,
++				     uint32_t max)
++{
++	uint32_t n = ft_get32(p);
++
++	if (n > max || n > (FT_LEN_ENUMERATE - 8) / 8)
++		return -1;
++	for (uint32_t i = 0; i < n; i++)
++		ids[i] = ft_get32(p + 8 + 8 * i);
++	return (int)n;
++}
++#endif
+diff --git a/services/fingerprint/focaltech/focaltech-worker.c b/services/fingerprint/focaltech/focaltech-worker.c
+new file mode 100644
+index 0000000..8810644
+--- /dev/null
++++ b/services/fingerprint/focaltech/focaltech-worker.c
+@@ -0,0 +1,1119 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* Native UFW1/UFF1 worker for the FocalTech FT9362, the Fairphone 5's
++ * capacitive sensor in the power button, whose signed app (focal32) runs in
++ * QSEE over legacy QSEECOM.
++ *
++ * Loads the app unchanged through /dev/qseecom_app and keeps it loaded;
++ * power, reset and the interrupt are /dev/tee_fp's. Templates are the app's
++ * own encrypted files, kept by qseecom-secure-storage. The app is told not to
++ * ask for a Gatekeeper token: enrollment is guarded by Denial's lock PIN and
++ * by this worker being root's alone.
++ *
++ * Status goes to stderr (the journal), never template or token bytes. */
++#define _GNU_SOURCE
++#include "focaltech-packets.h"
++#include <elf.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <linux/qcom_qseecom.h>
++#include <linux/tee_fp.h>
++#include <poll.h>
++#include <signal.h>
++#include <stdbool.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <sys/ioctl.h>
++#include <sys/prctl.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/un.h>
++#include <sys/utsname.h>
++#include <time.h>
++#include <unistd.h>
++
++#define FT_APP_DEVICE		"/dev/qseecom_app"
++#define FT_FP_DEVICE		"/dev/tee_fp"
++/* In the booted slot's modem partition, bound here by stock-firmware.conf. */
++#define FT_APP_IMAGE		"/usr/lib/modules/%s/firmware/qcom/qcm6490/fairphone5/dsp/focal32.mdt"
++#define FT_MAX_IMAGE		(8u * 1024u * 1024u)
++#define FT_RUNTIME		"/run/phonewave-fingerprint"
++#define FT_SOCKET		FT_RUNTIME "/worker.sock"
++/* What the stock HAL has the app name its files after. */
++#define FT_STORE		"/data/vendor_de/0/fpdata"
++#define FT_GROUP		0u
++#define FT_SPI_HZ		2000000u
++#define FT_MAX_TEMPLATES	5u
++#define FT_SAMPLES		12u
++#define FT_MAX_TOUCHES		100
++
++/* The app has no defaults: a missing value is used as 0. */
++static const char ft_config[] =
++	"{"
++	"\"driver\":{\"spi_bus_num\":14},"
++	"\"device\":{\"preferred_device_id\":\"0x9391\",\"spi_default_bps\":2000000},"
++	"\"trustlet\":{\"enable_trusted_enrollment\":false},"
++	"\"common\":{\"image_processing_cols\":36,\"image_processing_rows\":144,"
++	"\"max_enrolling_fingers\":5,\"max_enrolling_samples\":12},"
++	"\"algorithm\":{\"min_enrolling_quality_threshold\":30,"
++	"\"min_enrolling_coverage_threshold\":30,"
++	"\"min_identify_quality_threshold\":30,"
++	"\"min_identify_coverage_threshold\":30}"
++	"}";
++
++static volatile sig_atomic_t worker_stopping;
++
++struct focaltech {
++	int app_fd;		/* the app stays loaded while this is open */
++	uint32_t app_id;
++	int fp_fd;
++	int ctrl_fd;
++	bool broken;		/* the app no longer answers: load it again */
++	bool resident;
++	FILE *records;
++	uint8_t request[FT_REQUEST_SIZE];
++	uint8_t log[FT_LOG_SIZE];
++};
++
++static int64_t monotonic_ms(void)
++{
++	struct timespec ts;
++	if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0)
++		return 0;
++	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++}
++
++static void resident_notify(const char *msg)
++{
++	const char *path = getenv("NOTIFY_SOCKET");
++	struct sockaddr_un addr = { .sun_family = AF_UNIX };
++
++	if (!path || !*path || strlen(path) >= sizeof(addr.sun_path))
++		return;
++	size_t len = strlen(path);
++	memcpy(addr.sun_path, path, len + 1);
++	if (path[0] == '@')
++		addr.sun_path[0] = '\0';
++	int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++	if (fd >= 0) {
++		sendto(fd, msg, strlen(msg), MSG_NOSIGNAL,
++		       (const struct sockaddr *)&addr,
++		       (socklen_t)(offsetof(struct sockaddr_un, sun_path) + len +
++				   (path[0] != '@')));
++		close(fd);
++	}
++}
++
++static void on_signal(int sig)
++{
++	(void)sig;
++	worker_stopping = 1;
++}
++
++static int emit_line(struct focaltech *f, const char *line)
++{
++	return fprintf(f->records, "%s\n", line) < 0 || fflush(f->records) ? -EPIPE : 0;
++}
++
++/* The app's log of the last command, a line for each message. */
++static void ft_print_log(const struct focaltech *f)
++{
++	char line[256];
++	size_t n = 0;
++
++	for (size_t i = 0; i < sizeof(f->log); i++) {
++		char c = (char)f->log[i];
++		if (c >= ' ' && c <= '~' && n + 1 < sizeof(line)) {
++			line[n++] = c;
++			continue;
++		}
++		line[n] = '\0';
++		if (n > 12)
++			fprintf(stderr, "focal32: %s\n", line);
++		n = 0;
++	}
++}
++
++/* One command. payload is replaced by answer bytes of the app's reply. A
++ * negative return is a transport failure; the app's verdict is *result. */
++static int ft_call(struct focaltech *f, uint32_t cmd, void *payload, size_t len, size_t answer,
++		   int32_t *result)
++{
++	struct qcom_qseecom_send send = {
++		.app_id = f->app_id,
++		.req_len = sizeof(f->request),
++		.rsp_len = sizeof(f->log),
++		.flags = QCOM_QSEECOM_SEND_REQ_INOUT,
++		.req_ptr = (uintptr_t)f->request,
++		.rsp_ptr = (uintptr_t)f->log,
++	};
++
++	if (ft_encode(f->request, cmd, payload, len, answer))
++		return -EMSGSIZE;
++	if (ioctl(f->app_fd, QCOM_QSEECOM_IOC_SEND, &send) < 0) {
++		int err = -errno;
++		fprintf(stderr, "focaltech-worker: command %#x: %s\n", cmd, strerror(-err));
++		f->broken = true;
++		return err;
++	}
++	if (ft_decode(f->request, cmd, result)) {
++		fprintf(stderr, "focaltech-worker: command %#x was not answered\n", cmd);
++		f->broken = true;
++		return -EPROTO;
++	}
++	if (answer)
++		memcpy(payload, f->request + FT_HEADER, answer);
++	return 0;
++}
++
++/* A command that has to succeed, with a zeroed payload that starts with arg. */
++static int ft_command(struct focaltech *f, uint32_t cmd, uint32_t arg, size_t len)
++{
++	uint8_t payload[FT_LEN_STATISTICS] = { 0 };
++	int32_t result = 0;
++
++	if (len >= 4)
++		ft_put32(payload, arg);
++	int rc = ft_call(f, cmd, payload, len, 0, &result);
++	if (!rc && result) {
++		fprintf(stderr, "focaltech-worker: command %#x failed: %d\n", cmd, result);
++		ft_print_log(f);
++		rc = -EIO;
++	}
++	return rc;
++}
++
++static int ft_mode(struct focaltech *f, uint32_t mode)
++{
++	return ft_command(f, FT_WORK_MODE, mode, 4);
++}
++
++static int read_file(const char *path, uint8_t *buf, size_t cap, size_t *size)
++{
++	int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
++	struct stat st;
++	int rc = 0;
++
++	if (fd < 0 || fstat(fd, &st)) {
++		rc = -errno;
++		goto out;
++	}
++	if (!S_ISREG(st.st_mode) || st.st_size <= 0 || (uint64_t)st.st_size > cap) {
++		rc = -EINVAL;
++		goto out;
++	}
++	for (*size = 0; *size < (size_t)st.st_size;) {
++		ssize_t n = read(fd, buf + *size, (size_t)st.st_size - *size);
++		if (n < 0 && errno == EINTR)
++			continue;
++		if (n <= 0) {
++			rc = n ? -errno : -EIO;
++			break;
++		}
++		*size += (size_t)n;
++	}
++out:
++	if (rc)
++		fprintf(stderr, "focaltech-worker: %s: %s\n", path, strerror(-rc));
++	if (fd >= 0)
++		close(fd);
++	return rc;
++}
++
++/* The .mdt, then the .bNN of every segment that has bytes in the file. */
++static int ft_read_image(const char *mdt, uint8_t *image, size_t *mdt_len, size_t *len)
++{
++	char path[256];
++	Elf32_Ehdr eh;
++	Elf32_Phdr ph;
++	size_t n = strlen(mdt), size;
++
++	if (n < 5 || n >= sizeof(path) || strcmp(mdt + n - 4, ".mdt"))
++		return -EINVAL;
++	int rc = read_file(mdt, image, FT_MAX_IMAGE, mdt_len);
++	if (rc)
++		return rc;
++	if (*mdt_len < sizeof(eh))
++		return -ENOEXEC;
++	memcpy(&eh, image, sizeof(eh));
++	if (memcmp(eh.e_ident, ELFMAG, SELFMAG) || eh.e_ident[EI_CLASS] != ELFCLASS32 ||
++	    eh.e_phentsize != sizeof(ph) || eh.e_phnum > 100 || eh.e_phoff > *mdt_len ||
++	    eh.e_phnum * sizeof(ph) > *mdt_len - eh.e_phoff)
++		return -ENOEXEC;
++	*len = *mdt_len;
++	for (unsigned i = 0; i < eh.e_phnum; i++) {
++		memcpy(&ph, image + eh.e_phoff + i * sizeof(ph), sizeof(ph));
++		if (!ph.p_filesz)
++			continue;
++		snprintf(path, sizeof(path), "%.*s.b%02u", (int)(n - 4), mdt, i);
++		rc = read_file(path, image + *len, FT_MAX_IMAGE - *len, &size);
++		if (rc)
++			return rc;
++		if (size != ph.p_filesz)
++			return -ENOEXEC;
++		*len += size;
++	}
++	return 0;
++}
++
++static int ft_load(struct focaltech *f, const char *firmware)
++{
++	struct qcom_qseecom_load load = { 0 };
++	struct utsname kernel;
++	size_t mdt_len = 0, len = 0;
++	char path[256];
++
++	if (!strcmp(firmware, "-")) {
++		if (uname(&kernel))
++			return -errno;
++		if ((size_t)snprintf(path, sizeof(path), FT_APP_IMAGE, kernel.release) >= sizeof(path))
++			return -ENAMETOOLONG;
++		firmware = path;
++	}
++	uint8_t *image = malloc(FT_MAX_IMAGE);
++	if (!image)
++		return -ENOMEM;
++	int rc = ft_read_image(firmware, image, &mdt_len, &len);
++	if (rc)
++		goto out;
++	f->app_fd = open(FT_APP_DEVICE, O_RDWR | O_CLOEXEC);
++	if (f->app_fd < 0) {
++		rc = -errno;
++		goto out;
++	}
++	load.img_ptr = (uintptr_t)image;
++	load.img_len = (uint32_t)len;
++	load.mdt_len = (uint32_t)mdt_len;
++	if (ioctl(f->app_fd, QCOM_QSEECOM_IOC_LOAD, &load) < 0) {
++		rc = -errno;
++		goto out;
++	}
++	f->app_id = load.app_id;
++out:
++	if (rc)
++		fprintf(stderr, "focaltech-worker: load %s: %s\n", firmware, strerror(-rc));
++	free(image);
++	return rc;
++}
++
++static void ft_close(struct focaltech *f)
++{
++	if (f->app_id && !f->broken)
++		(void)ft_command(f, FT_FREE_SPI, 0, 0);
++	if (f->app_fd >= 0)
++		close(f->app_fd);
++	if (f->fp_fd >= 0)
++		close(f->fp_fd);	/* removes power */
++	f->app_fd = f->fp_fd = -1;
++	f->app_id = 0;
++	f->broken = false;
++	explicit_bzero(f->request, sizeof(f->request));
++}
++
++/* Power the sensor, load the app and bring both to where a finger can be
++ * waited for; then the sensor sleeps. */
++static int ft_open(struct focaltech *f, const char *firmware)
++{
++	uint8_t payload[sizeof(ft_config)];
++	int32_t result = 0;
++	int rc;
++
++	f->fp_fd = open(FT_FP_DEVICE, O_RDWR | O_CLOEXEC);
++	if (f->fp_fd < 0 || ioctl(f->fp_fd, TEE_FP_IOC_ENABLE_POWER) < 0) {
++		rc = -errno;
++		fprintf(stderr, "focaltech-worker: %s: %s\n", FT_FP_DEVICE, strerror(-rc));
++		goto fail;
++	}
++	rc = ft_load(f, firmware);
++	if (rc)
++		goto fail;
++
++	memcpy(payload, ft_config, sizeof(ft_config));
++	rc = ft_call(f, FT_SYNC_CONFIG, payload, sizeof(ft_config), 0, &result);
++	if (!rc && result) {
++		fprintf(stderr, "focaltech-worker: configuration refused: %d\n", result);
++		ft_print_log(f);
++		rc = -EIO;
++	}
++	if (rc || (rc = ft_command(f, FT_INIT_SPI, 0, 0)) ||
++	    (rc = ft_command(f, FT_SET_SPI_SPEED, FT_SPI_HZ, 4)) ||
++	    (rc = ft_command(f, FT_PROBE_DEVICE, 1, 4)) ||
++	    (rc = ft_command(f, FT_INIT_DEVICE, 0, 0)) ||
++	    (rc = ft_command(f, FT_INIT, 0, 0)) ||
++	    (rc = ft_command(f, FT_SYNC_STATISTICS, 0, FT_LEN_STATISTICS)) ||
++	    (rc = ft_command(f, FT_START_SCANNING, 0, FT_LEN_SCANNING)))
++		goto fail;
++
++	/* An empty group answers with an error and is active all the same. */
++	size_t len = ft_build_group(payload, sizeof(payload), FT_GROUP, FT_STORE);
++	rc = ft_call(f, FT_SET_ACTIVE_GROUP, payload, len, 0, &result);
++	if (rc)
++		goto fail;
++	fprintf(stderr, "focaltech-worker: active group: %d\n", result);
++	rc = ft_mode(f, FT_MODE_SLEEP);
++	if (rc)
++		goto fail;
++	return 0;
++fail:
++	ft_close(f);
++	return rc;
++}
++
++static int ft_list(struct focaltech *f, uint32_t ids[FT_MAX_TEMPLATES])
++{
++	uint8_t payload[FT_LEN_ENUMERATE] = { 0 };
++	int32_t count = 0;	/* this command's result is the count */
++	int rc = ft_call(f, FT_ENUMERATE, payload, 4, sizeof(payload), &count);
++
++	if (rc)
++		return rc;
++	if (count < 0)
++		return -EIO;
++	rc = ft_parse_enumerate(payload, ids, FT_MAX_TEMPLATES);
++	return rc < 0 ? -EOVERFLOW : rc;
++}
++
++static bool ft_listed(const uint32_t *ids, int count, uint32_t id)
++{
++	for (int i = 0; i < count; i++) {
++		if (ids[i] == id)
++			return true;
++	}
++	return false;
++}
++
++static int read_control_line(struct focaltech *f, char *line, size_t cap, int timeout_ms)
++{
++	size_t used = 0;
++	struct timespec start, now;
++
++	if (clock_gettime(CLOCK_MONOTONIC, &start) < 0)
++		return -EIO;
++
++	while (used + 1 < cap) {
++		if (worker_stopping)
++			return -ECANCELED;
++		if (f->resident)
++			resident_notify("WATCHDOG=1");
++		int wait = timeout_ms;
++		if (timeout_ms >= 0) {
++			if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
++				return -EIO;
++			long elapsed = (now.tv_sec - start.tv_sec) * 1000L +
++				       (now.tv_nsec - start.tv_nsec) / 1000000L;
++			if (elapsed >= timeout_ms)
++				return -ETIMEDOUT;
++			wait = (int)(timeout_ms - elapsed);
++			if (wait > 500)
++				wait = 500;
++		} else {
++			wait = 500;
++		}
++		struct pollfd p = { .fd = f->ctrl_fd, .events = POLLIN };
++		int r = poll(&p, 1, wait);
++		if (r < 0 && errno == EINTR)
++			continue;
++		if (r < 0)
++			return -errno;
++		if (!r)
++			continue;
++		if (p.revents & (POLLERR | POLLNVAL))
++			return -EIO;
++		char c;
++		ssize_t n = read(f->ctrl_fd, &c, 1);
++		if (n < 0 && errno == EINTR)
++			continue;
++		if (n <= 0)
++			return -ECANCELED;
++		if (c == '\n') {
++			line[used] = '\0';
++			return 0;
++		}
++		if ((unsigned char)c < ' ' || (unsigned char)c > '~')
++			return -EPROTO;
++		line[used++] = c;
++	}
++	return -EOVERFLOW;
++}
++
++/* Whether the interrupt line is up, after forgetting earlier interrupts. */
++static int ft_irq_level(struct focaltech *f)
++{
++	struct pollfd p = { .fd = f->fp_fd, .events = POLLIN };
++	struct tee_fp_state st = { 0 };
++	uint32_t seq;
++
++	while (poll(&p, 1, 0) > 0 && (p.revents & POLLIN)) {
++		if (read(f->fp_fd, &seq, sizeof(seq)) <= 0)
++			return -EIO;
++	}
++	if (ioctl(f->fp_fd, TEE_FP_IOC_GET_STATE, &st) < 0)
++		return -errno;
++	return st.irq_level > 0;
++}
++
++/* The sensor sleeps until the helper resumes it; its app keeps its state. */
++static int ft_suspended(struct focaltech *f)
++{
++	char cmd[64];
++	int rc = ft_mode(f, FT_MODE_SLEEP);
++
++	if (!rc)
++		rc = emit_line(f, "UFW1 suspended");
++	while (!rc) {
++		rc = read_control_line(f, cmd, sizeof(cmd), -1);
++		if (!rc && !strcmp(cmd, "resume"))
++			return emit_line(f, "UFW1 resumed");
++	}
++	return rc;
++}
++
++static int ft_wait_finger_down(struct focaltech *f, bool allow_suspend)
++{
++	while (!worker_stopping) {
++		/* Detection stays armed for one touch only. */
++		int rc = ft_mode(f, FT_MODE_FINGER_DOWN);
++		if (rc)
++			return rc;
++		rc = ft_irq_level(f);
++		if (rc)
++			return rc < 0 ? rc : 0;
++
++		while (!worker_stopping) {
++			if (f->resident)
++				resident_notify("WATCHDOG=1");
++			struct pollfd p[2] = {
++				{ .fd = f->ctrl_fd, .events = POLLIN },
++				{ .fd = f->fp_fd, .events = POLLIN },
++			};
++			int r = poll(p, 2, 500);
++			if (r < 0 && errno == EINTR)
++				continue;
++			if (r < 0)
++				return -errno;
++			if (p[0].revents) {
++				char cmd[64];
++				if (read_control_line(f, cmd, sizeof(cmd), 100) ||
++				    !allow_suspend || strcmp(cmd, "suspend"))
++					return -ECANCELED;
++				rc = ft_suspended(f);
++				if (rc)
++					return rc;
++				break;	/* arm it again */
++			}
++			if (p[1].revents & POLLIN) {
++				uint32_t seq;
++				return read(f->fp_fd, &seq, sizeof(seq)) == sizeof(seq) ? 0 : -EIO;
++			}
++			if (p[1].revents)
++				return -EIO;
++		}
++	}
++	return -ECANCELED;
++}
++
++/* Until the finger lifts, or timeout_ms: the next touch is good either way. */
++static int ft_wait_finger_up(struct focaltech *f, int timeout_ms)
++{
++	int64_t end = monotonic_ms() + timeout_ms;
++	int rc = ft_mode(f, FT_MODE_FINGER_UP);
++
++	if (rc)
++		return rc;
++	rc = ft_irq_level(f);
++	if (rc)
++		return rc < 0 ? rc : 0;
++	while (!worker_stopping) {
++		int64_t left = end - monotonic_ms();
++		if (left <= 0)
++			return 0;
++		if (f->resident)
++			resident_notify("WATCHDOG=1");
++		struct pollfd p[2] = {
++			{ .fd = f->ctrl_fd, .events = 0 },	/* only a hangup */
++			{ .fd = f->fp_fd, .events = POLLIN },
++		};
++		int r = poll(p, 2, left > 500 ? 500 : (int)left);
++		if (r < 0 && errno != EINTR)
++			return -errno;
++		if (r <= 0)
++			continue;
++		if (p[0].revents)
++			return -ECANCELED;
++		uint32_t seq;
++		return read(f->fp_fd, &seq, sizeof(seq)) == sizeof(seq) ? 0 : -EIO;
++	}
++	return -ECANCELED;
++}
++
++/* An image of the finger that is down; 1 when the app got none. */
++static int ft_capture(struct focaltech *f)
++{
++	uint8_t payload[FT_LEN_CAPTURE];
++	int32_t result = 0;
++
++	ft_build_capture(payload);
++	int rc = ft_call(f, FT_CAPTURE_IMAGE, payload, sizeof(payload), 0, &result);
++	return rc ? rc : result != 0;
++}
++
++/* Tell the app about the image: it samples or matches it in this call. */
++static int ft_report(struct focaltech *f, struct ft_event *event, int32_t *result)
++{
++	uint8_t payload[FT_LEN_EVENT];
++
++	ft_build_event(payload, FT_EVENT_FINGER_DOWN);
++	int rc = ft_call(f, FT_REPORT_EVENT, payload, sizeof(payload), sizeof(payload), result);
++	if (!rc)
++		*event = ft_parse_event(payload);
++	explicit_bzero(payload, sizeof(payload));
++	explicit_bzero(f->request + FT_HEADER, sizeof(payload));
++	return rc;
++}
++
++static int expect_line(struct focaltech *f, const char *want, int timeout_ms)
++{
++	char cmd[64];
++
++	for (;;) {
++		int rc = read_control_line(f, cmd, sizeof(cmd), timeout_ms);
++		if (rc)
++			return rc;
++		if (!strcmp(cmd, want))
++			return 0;
++		if (strcmp(cmd, "suspend"))
++			return -EPROTO;
++		rc = emit_line(f, "UFW1 suspend-busy");
++		if (rc)
++			return rc;
++	}
++}
++
++/* Keep the finished template and learn the id the app gave it. */
++static int ft_store(struct focaltech *f, const uint32_t *before, int known, uint32_t *id)
++{
++	uint32_t ids[FT_MAX_TEMPLATES] = { 0 };
++	int rc = ft_command(f, FT_SAVE_DATA, FT_SAVE_ALL, 4);
++
++	if (!rc)
++		rc = ft_command(f, FT_POST_ENROLL, 0, 0);
++	if (rc)
++		return rc;
++	int count = ft_list(f, ids);
++	if (count < 0)
++		return count;
++	for (int i = 0; i < count; i++) {
++		if (ids[i] && !ft_listed(before, known, ids[i])) {
++			*id = ids[i];
++			return 0;
++		}
++	}
++	fprintf(stderr, "focaltech-worker: the app stored no new finger\n");
++	return -EIO;
++}
++
++static int do_enroll(struct focaltech *f)
++{
++	uint32_t before[FT_MAX_TEMPLATES] = { 0 };
++	uint32_t total = FT_SAMPLES, remaining = FT_SAMPLES, id = 0;
++	int32_t result = 0;
++	int known = ft_list(f, before);
++
++	if (known < 0)
++		return known;
++	if (known >= (int)FT_MAX_TEMPLATES)
++		return -ENOSPC;
++	/* An abandoned enrollment would leak into this one's template. */
++	int rc = ft_call(f, FT_CANCEL, NULL, 0, 0, &result);
++	if (rc || (rc = ft_command(f, FT_PRE_ENROLL, 0, 0)) ||
++	    (rc = ft_command(f, FT_ENROLL, 0, FT_LEN_ENROLL)))
++		return rc;
++
++	rc = emit_line(f, "UFW1 prepared");
++	for (int touch = 0; !rc && touch < FT_MAX_TOUCHES; touch++) {
++		struct ft_event event = { 0 };
++		uint32_t code = 3;
++
++		if ((rc = expect_line(f, "capture", 120000)) ||
++		    (rc = ft_wait_finger_down(f, false)))
++			break;
++		int blank = ft_capture(f);
++		if (blank < 0) {
++			rc = blank;
++			break;
++		}
++		rc = emit_line(f, "UFW1 captured");
++		if (rc)
++			break;
++		if (!blank) {
++			rc = ft_report(f, &event, &result);
++			if (rc)
++				break;
++			fprintf(stderr, "focaltech-worker: enroll touch: result=%d outcome=%u remaining=%u\n",
++				result, event.outcome, event.remaining);
++			/* A touch counts when it shows a part the template lacks. */
++			if (!result && event.armed == FT_ARMED_ENROLL &&
++			    event.remaining < remaining) {
++				remaining = event.remaining;
++				code = 0;
++			}
++		}
++		if (fprintf(f->records, "UFW1 sample %u %u 0 %u\n", code, remaining, total) < 0 ||
++		    fflush(f->records)) {
++			rc = -EPIPE;
++			break;
++		}
++		rc = expect_line(f, "finish", 10000);
++		if (rc)
++			break;
++		if (!remaining) {
++			rc = ft_store(f, before, known, &id);
++			if (rc || (rc = ft_mode(f, FT_MODE_SLEEP)) ||
++			    (rc = emit_line(f, "UFW1 cleaned")))
++				break;
++			return fprintf(f->records, "UFF1 result 0 %u\n", id) < 0 ||
++				fflush(f->records) ? -EPIPE : 0;
++		}
++		rc = ft_wait_finger_up(f, 2000);
++		if (!rc)
++			rc = emit_line(f, "UFW1 idle");
++	}
++	if (!f->broken) {
++		(void)ft_call(f, FT_CANCEL, NULL, 0, 0, &result);
++		(void)ft_mode(f, FT_MODE_SLEEP);
++	}
++	return rc ? rc : -ECANCELED;
++}
++
++/* 0 a stored finger, 1 another finger, 3 no verdict: worth another touch. */
++static int ft_identify(struct focaltech *f, const uint32_t *ids, int count, uint32_t *code,
++		       uint32_t *id)
++{
++	struct ft_event event = { 0 };
++	int32_t result = 0;
++	int rc = ft_report(f, &event, &result);
++
++	if (rc)
++		return rc;
++	fprintf(stderr, "focaltech-worker: verify touch: result=%d outcome=%u armed=%u\n",
++		result, event.outcome, event.armed);
++	*code = 3;
++	if (event.armed != FT_ARMED_IDENTIFY)
++		return 0;
++	if (!result && event.outcome == FT_IDENTIFY_MATCHED) {
++		/* Only a finger the app lists counts as a match. */
++		*code = 1;
++		if (event.finger && ft_listed(ids, count, event.finger)) {
++			*code = 0;
++			*id = event.finger;
++		}
++	} else if (event.outcome == FT_IDENTIFY_UNKNOWN) {
++		*code = 1;
++	}
++	return 0;
++}
++
++static int do_verify(struct focaltech *f)
++{
++	uint32_t ids[FT_MAX_TEMPLATES] = { 0 };
++	uint32_t code = 3, id = 0;
++	int32_t result = 0;
++	int count = ft_list(f, ids);
++
++	if (count < 0)
++		return count;
++	int rc = count ? ft_command(f, FT_AUTHENTICATE, 0, FT_LEN_AUTHENTICATE) : 0;
++	if (rc || (rc = emit_line(f, "UFW1 standby")) ||
++	    (rc = ft_wait_finger_down(f, true)) ||
++	    (rc = emit_line(f, "UFW1 down")) ||
++	    (rc = expect_line(f, "capture", 15000)))
++		goto out;
++	int blank = ft_capture(f);
++	if (blank < 0) {
++		rc = blank;
++		goto out;
++	}
++	rc = emit_line(f, "UFW1 captured");
++	if (rc)
++		goto out;
++	if (!count)
++		code = 1;
++	else if (!blank && (rc = ft_identify(f, ids, count, &code, &id)))
++		goto out;
++	if (fprintf(f->records, "UFW1 sample %u 0 %u 0\n", code, id) < 0 || fflush(f->records)) {
++		rc = -EPIPE;
++		goto out;
++	}
++	rc = expect_line(f, "finish", 10000);
++	/* The same touch must not count as the next attempt. */
++	if (!rc && code)
++		rc = ft_wait_finger_up(f, 2500);
++out:
++	if (!f->broken) {
++		(void)ft_call(f, FT_CANCEL, NULL, 0, 0, &result);
++		int slept = ft_mode(f, FT_MODE_SLEEP);
++		if (!rc)
++			rc = slept;
++	}
++	if (!rc)
++		rc = emit_line(f, "UFW1 cleaned");
++	if (!rc && (fprintf(f->records, "UFF1 result %u %u\n", code, id) < 0 || fflush(f->records)))
++		rc = -EPIPE;
++	return rc;
++}
++
++static int do_delete(struct focaltech *f, uint32_t id)
++{
++	uint32_t ids[FT_MAX_TEMPLATES] = { 0 };
++	uint8_t payload[8];
++	int32_t result = 0;
++	int count = ft_list(f, ids);
++
++	if (count < 0)
++		return count;
++	if (!ft_listed(ids, count, id))
++		return -ENOENT;
++	ft_put32(payload, FT_GROUP);
++	ft_put32(payload + 4, id);
++	int rc = ft_call(f, FT_REMOVE, payload, sizeof(payload), 0, &result);
++	if (!rc && result) {
++		fprintf(stderr, "focaltech-worker: remove failed: %d\n", result);
++		ft_print_log(f);
++		rc = -EIO;
++	}
++	/* Saving with no finger left fails, and there is nothing to save. */
++	if (!rc && count > 1)
++		rc = ft_command(f, FT_SAVE_DATA, FT_SAVE_ALL, 4);
++	if (rc)
++		return rc;
++	count = ft_list(f, ids);
++	if (count < 0)
++		return count;
++	return ft_listed(ids, count, id) ? -EIO : 0;
++}
++
++static int ft_operate(struct focaltech *f, const char *op, uint32_t id)
++{
++	int rc;
++
++	if (!strcmp(op, "enroll"))
++		return do_enroll(f);
++	if (!strcmp(op, "verify"))
++		return do_verify(f);
++	if (!strcmp(op, "probe") || !strcmp(op, "open")) {
++		rc = 0;
++	} else if (!strcmp(op, "list")) {
++		uint32_t ids[FT_MAX_TEMPLATES] = { 0 };
++		rc = ft_list(f, ids);
++		for (int i = 0, n = rc; i < n; i++) {
++			if (fprintf(f->records, "UFF1 item %u\n", ids[i]) < 0)
++				return -EPIPE;
++		}
++		if (rc > 0)
++			rc = 0;
++	} else if (!strcmp(op, "delete")) {
++		rc = do_delete(f, id);
++	} else {
++		fprintf(stderr, "focaltech-worker: unknown operation '%s'\n", op);
++		rc = -EINVAL;
++	}
++	return rc ? rc : emit_line(f, "UFF1 result 0 0");
++}
++
++static bool runtime_private(void)
++{
++	struct stat d;
++	return !lstat(FT_RUNTIME, &d) && S_ISDIR(d.st_mode) && !d.st_uid && !(d.st_mode & 077);
++}
++
++static int resident_write(int fd, const void *data, size_t size)
++{
++	const uint8_t *p = data;
++	while (size) {
++		ssize_t n = send(fd, p, size, MSG_NOSIGNAL);
++		if (n < 0 && errno == EINTR)
++			continue;
++		if (n <= 0)
++			return -EPIPE;
++		p += (size_t)n;
++		size -= (size_t)n;
++	}
++	return 0;
++}
++
++static int parse_template_id(const char *s, uint32_t *id_out)
++{
++	if (!s || s[0] < '0' || s[0] > '9')
++		return -EINVAL;
++	errno = 0;
++	char *end = NULL;
++	unsigned long v = strtoul(s, &end, 10);
++	if (errno || !end || *end || !v || v > UINT32_MAX)
++		return -EINVAL;
++	*id_out = (uint32_t)v;
++	return 0;
++}
++
++static int resident_parse_request(const char *line, char op_out[16], uint32_t *id_out)
++{
++	*id_out = 0;
++	if (strncmp(line, "UFFC1 ", 6))
++		return -EPROTO;
++	const char *p = line + 6;
++	const char *sp = strchr(p, ' ');
++	size_t olen = sp ? (size_t)(sp - p) : strlen(p);
++	if (!olen || olen >= 16)
++		return -EPROTO;
++	memcpy(op_out, p, olen);
++	op_out[olen] = '\0';
++	if (sp) {
++		if (strcmp(op_out, "delete") || parse_template_id(sp + 1, id_out))
++			return -EPROTO;
++	}
++	return 0;
++}
++
++static int resident_serve(const char *firmware)
++{
++	static struct focaltech f = { .app_fd = -1, .fp_fd = -1, .ctrl_fd = -1, .resident = true };
++	struct sockaddr_un addr = { .sun_family = AF_UNIX };
++	struct stat owned;
++	bool bound = false;
++	int ret = 1;
++
++	if (!runtime_private()) {
++		fprintf(stderr, "focaltech-worker: %s is missing or not root-only\n", FT_RUNTIME);
++		return 1;
++	}
++	int64_t t0 = monotonic_ms();
++	if (ft_open(&f, firmware))
++		return 1;
++
++	int listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++	if (listener < 0)
++		goto done;
++	memcpy(addr.sun_path, FT_SOCKET, sizeof(FT_SOCKET));
++	unlink(FT_SOCKET);
++	if (bind(listener, (struct sockaddr *)&addr, sizeof(addr)) || lstat(FT_SOCKET, &owned))
++		goto done;
++	bound = true;
++	if (chmod(FT_SOCKET, 0600) || listen(listener, 4))
++		goto done;
++	fprintf(stderr, "FocalTech FT9362 session ready after %lld ms\n",
++		(long long)(monotonic_ms() - t0));
++	resident_notify("READY=1\nSTATUS=Holding the FT9362's app; sensor asleep between requests");
++
++	while (!worker_stopping) {
++		resident_notify("WATCHDOG=1");
++		struct pollfd p = { .fd = listener, .events = POLLIN };
++		int ready = poll(&p, 1, 1000);
++		if (ready < 0 && errno == EINTR)
++			continue;
++		if (ready < 0 || (p.revents & (POLLERR | POLLHUP | POLLNVAL)))
++			goto done;
++		if (!ready)
++			continue;
++		int client = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
++		if (client < 0) {
++			if (errno == EINTR)
++				continue;
++			goto done;
++		}
++		struct ucred peer;
++		socklen_t psz = sizeof(peer);
++		char line[80], op[16];
++		uint32_t id = 0;
++		int copy = -1;
++		f.ctrl_fd = client;
++		if (!getsockopt(client, SOL_SOCKET, SO_PEERCRED, &peer, &psz) &&
++		    psz == sizeof(peer) && !peer.uid &&
++		    !read_control_line(&f, line, sizeof(line), 2000) &&
++		    !resident_parse_request(line, op, &id))
++			copy = dup(client);
++		f.records = copy >= 0 ? fdopen(copy, "w") : NULL;
++		if (f.records) {
++			int rc = ft_operate(&f, op, id);
++			if (rc && rc != -ECANCELED)
++				fprintf(stderr, "focaltech-worker: %s: %s\n", op, strerror(-rc));
++			fclose(f.records);
++			f.records = NULL;
++		} else if (copy >= 0) {
++			close(copy);
++		}
++		close(client);
++		f.ctrl_fd = -1;
++		if (f.broken) {
++			fprintf(stderr, "focaltech-worker: the app stopped answering, loading it again\n");
++			ft_close(&f);
++			if (ft_open(&f, firmware))
++				goto done;
++		}
++	}
++	ret = 0;
++done:
++	if (listener >= 0)
++		close(listener);
++	if (bound) {
++		struct stat cur;
++		if (!lstat(FT_SOCKET, &cur) && cur.st_dev == owned.st_dev &&
++		    cur.st_ino == owned.st_ino)
++			unlink(FT_SOCKET);
++	}
++	ft_close(&f);
++	return ret;
++}
++
++static int resident_connect(void)
++{
++	struct stat node, self, server;
++	if (!runtime_private() || lstat(FT_SOCKET, &node) || !S_ISSOCK(node.st_mode) ||
++	    node.st_uid || (node.st_mode & 077))
++		return -1;
++	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++	if (fd < 0)
++		return -1;
++	struct sockaddr_un addr = { .sun_family = AF_UNIX };
++	memcpy(addr.sun_path, FT_SOCKET, sizeof(FT_SOCKET));
++	struct ucred peer;
++	socklen_t psz = sizeof(peer);
++	char exe[80];
++	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) ||
++	    getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &psz) ||
++	    psz != sizeof(peer) || peer.uid || peer.pid <= 1)
++		goto fail;
++	snprintf(exe, sizeof(exe), "/proc/%d/exe", peer.pid);
++	if (stat("/proc/self/exe", &self) || stat(exe, &server) ||
++	    self.st_dev != server.st_dev || self.st_ino != server.st_ino)
++		goto fail;
++	return fd;
++fail:
++	close(fd);
++	return -1;
++}
++
++static int resident_client(int fd, const char *op, const char *id_str, FILE *records)
++{
++	char req[80];
++	int ret = 1;
++	int n = snprintf(req, sizeof(req), "UFFC1 %s%s%s\n", op,
++			 id_str ? " " : "", id_str ? id_str : "");
++	if (n <= 0 || n >= (int)sizeof(req) || resident_write(fd, req, (size_t)n))
++		goto done;
++
++	char received[16385] = { 0 };
++	size_t total = 0;
++	bool cancelled = false;
++	bool interactive = !strcmp(op, "verify") || !strcmp(op, "enroll");
++	int64_t deadline = INT64_MAX;
++
++	for (;;) {
++		if (worker_stopping && !cancelled) {
++			shutdown(fd, SHUT_WR);
++			cancelled = true;
++			deadline = monotonic_ms() + 15000;
++		}
++		if (monotonic_ms() >= deadline)
++			break;
++		struct pollfd p[2] = {
++			{ .fd = fd, .events = POLLIN },
++			{ .fd = cancelled || !interactive ? -1 : STDIN_FILENO, .events = POLLIN },
++		};
++		int ready = poll(p, 2, 100);
++		if (ready < 0 && errno == EINTR)
++			continue;
++		if (ready < 0 || (p[0].revents & (POLLERR | POLLNVAL)))
++			break;
++		if (p[0].revents & (POLLIN | POLLHUP)) {
++			char buf[1024];
++			ssize_t cnt = read(fd, buf, sizeof(buf));
++			if (cnt == 0) {
++				if (!cancelled && (!strncmp(received, "UFF1 result ", 12) ||
++						   strstr(received, "\nUFF1 result ")))
++					ret = 0;
++				break;
++			}
++			if (cnt < 0) {
++				if (errno == EINTR)
++					continue;
++				break;
++			}
++			if ((size_t)cnt > sizeof(received) - 1 - total)
++				break;
++			memcpy(received + total, buf, (size_t)cnt);
++			total += (size_t)cnt;
++			if (fwrite(buf, 1, (size_t)cnt, records) != (size_t)cnt ||
++			    fflush(records))
++				break;
++		}
++		if (p[1].revents & (POLLIN | POLLHUP)) {
++			uint8_t buf[256];
++			ssize_t cnt = read(STDIN_FILENO, buf, sizeof(buf));
++			if (cnt < 0 && errno == EINTR)
++				continue;
++			if (cnt <= 0) {
++				shutdown(fd, SHUT_WR);
++				cancelled = true;
++				deadline = monotonic_ms() + 15000;
++			} else {
++				int failed = resident_write(fd, buf, (size_t)cnt);
++				explicit_bzero(buf, sizeof(buf));
++				if (failed)
++					break;
++			}
++		}
++	}
++done:
++	shutdown(fd, SHUT_RDWR);
++	close(fd);
++	return ret;
++}
++
++int main(int argc, char **argv)
++{
++	if (argc < 3) {
++		fprintf(stderr,
++			"usage: focaltech-worker <probe|open|list|delete|enroll|verify|serve> <focal32.mdt|-> [id]\n");
++		return 1;
++	}
++	const char *op = argv[1], *firmware = argv[2];
++	const char *id_str = !strcmp(op, "delete") && argc >= 4 ? argv[3] : NULL;
++	(void)prctl(PR_SET_DUMPABLE, 0);
++
++	struct sigaction sa = { .sa_handler = on_signal };
++	sigaction(SIGTERM, &sa, NULL);
++	sigaction(SIGINT, &sa, NULL);
++	sigaction(SIGHUP, &sa, NULL);
++	signal(SIGPIPE, SIG_IGN);
++
++	if (!strcmp(op, "serve"))
++		return resident_serve(firmware);
++
++	int rec_fd = fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 4);
++	if (rec_fd < 0 || dup2(STDERR_FILENO, STDOUT_FILENO) < 0)
++		return 2;
++	FILE *records = fdopen(rec_fd, "w");
++	if (!records) {
++		close(rec_fd);
++		return 2;
++	}
++	int resident = resident_connect();
++	if (resident >= 0) {
++		int status = resident_client(resident, op, id_str, records);
++		return fclose(records) || status ? 1 : 0;
++	}
++
++	static struct focaltech f = { .app_fd = -1, .fp_fd = -1, .ctrl_fd = STDIN_FILENO };
++	uint32_t id = 0;
++	f.records = records;
++	int rc = !strcmp(op, "delete") ? parse_template_id(id_str, &id) : 0;
++	if (!rc)
++		rc = ft_open(&f, firmware);
++	if (!rc) {
++		rc = ft_operate(&f, op, id);
++		ft_close(&f);
++	}
++	if (fclose(records) && !rc)
++		rc = -EPIPE;
++	if (rc)
++		fprintf(stderr, "focaltech-worker: %s: %s\n", op, strerror(-rc));
++	return rc ? 1 : 0;
++}
+diff --git a/services/fingerprint/focaltech/system/focaltech-resident.service b/services/fingerprint/focaltech/system/focaltech-resident.service
+new file mode 100644
+index 0000000..74d203a
+--- /dev/null
++++ b/services/fingerprint/focaltech/system/focaltech-resident.service
+@@ -0,0 +1,30 @@
++# Resident FocalTech FT9362 fingerprint session: keeps the signed app loaded,
++# so that a touch is matched at once, and the sensor asleep between requests.
++[Unit]
++Description=FocalTech FT9362 fingerprint session
++Requires=qseecom-secure-storage.service
++After=qseecom-secure-storage.service systemd-tmpfiles-setup.service
++Before=fprintd.service
++ConditionPathExists=/dev/tee_fp
++ConditionPathExists=/dev/qseecom_app
++ConditionPathExists=/usr/lib/modules/%v/firmware/qcom/qcm6490/fairphone5/dsp/focal32.mdt
++
++[Service]
++Type=notify
++ExecStart=/usr/lib/phonewave-fingerprint/focaltech-worker serve /usr/lib/modules/%v/firmware/qcom/qcm6490/fairphone5/dsp/focal32.mdt
++WatchdogSec=30
++Restart=on-failure
++RestartSec=5
++TimeoutStopSec=5
++ProtectSystem=strict
++ProtectHome=yes
++PrivateNetwork=yes
++NoNewPrivileges=yes
++ReadWritePaths=/run/phonewave-fingerprint
++DevicePolicy=closed
++DeviceAllow=/dev/tee_fp rw
++DeviceAllow=/dev/qseecom_app rw
++CapabilityBoundingSet=CAP_SYS_ADMIN
++
++[Install]
++WantedBy=multi-user.target
+diff --git a/services/fingerprint/focaltech/test-packets.c b/services/fingerprint/focaltech/test-packets.c
+new file mode 100644
+index 0000000..d950bb1
+--- /dev/null
++++ b/services/fingerprint/focaltech/test-packets.c
+@@ -0,0 +1,63 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include <assert.h>
++#include "focaltech-packets.h"
++
++int main(void)
++{
++	static uint8_t req[FT_REQUEST_SIZE], big[FT_REQUEST_SIZE];
++	int32_t result = 0;
++	uint32_t word = 2000000;
++
++	memset(req, 0xaa, sizeof(req));
++	assert(!ft_encode(req, FT_SET_SPI_SPEED, &word, 4, 0));
++	assert(ft_get32(req) == 0x1008 && ft_get32(req + 4) == 4);
++	assert(!ft_get32(req + 8) && !ft_get32(req + 12));
++	assert(ft_get32(req + 16) == 2000000);
++	assert(req[20] == 0xaa);	/* the app's own bytes stay */
++	assert(ft_encode(req, FT_SYNC_CONFIG, big, FT_REQUEST_SIZE - FT_HEADER + 1, 0));
++	assert(!ft_encode(req, FT_SYNC_CONFIG, big, FT_REQUEST_SIZE - FT_HEADER, 0));
++
++	/* The answer's room is cleared though the request is shorter. */
++	memset(req, 0xaa, sizeof(req));
++	assert(!ft_encode(req, FT_ENUMERATE, &word, 4, FT_LEN_ENUMERATE));
++	assert(ft_get32(req + 4) == 4 && !req[FT_HEADER + FT_LEN_ENUMERATE - 1]);
++	assert(req[FT_HEADER + FT_LEN_ENUMERATE] == 0xaa);
++
++	assert(ft_decode(req, FT_ENUMERATE, &result));	/* unanswered */
++	ft_put32(req, FT_REPORT_EVENT | FT_ANSWERED);
++	ft_put32(req + 8, (uint32_t)-11);
++	assert(ft_decode(req, FT_ENUMERATE, &result));	/* another command's */
++	assert(!ft_decode(req, FT_REPORT_EVENT, &result) && result == -11);
++
++	uint8_t e[FT_LEN_EVENT];
++	ft_build_event(e, FT_EVENT_FINGER_DOWN);
++	assert(!ft_get32(e) && ft_get32(e + 4) == 5 && ft_get32(e + 0x2d8) == 4);
++	ft_put32(e + 8, FT_ARMED_IDENTIFY);
++	ft_put32(e + 0x10, 77);
++	ft_put32(e + 0x24, 9);
++	struct ft_event v = ft_parse_event(e);
++	assert(v.outcome == FT_IDENTIFY_MATCHED && v.armed == 2 && v.finger == 77 && v.remaining == 9);
++
++	uint8_t c[FT_LEN_CAPTURE];
++	ft_build_capture(c);
++	assert(!ft_get32(c) && ft_get32(c + 0x0c) == 1 && ft_get32(c + 0x10) == 1 &&
++	       ft_get32(c + 0x1c) == 0xc0040002u);
++
++	uint8_t g[16];
++	assert(ft_build_group(g, sizeof(g), 3, "/data") == 10);
++	assert(ft_get32(g) == 3 && !strcmp((char *)g + 4, "/data"));
++	assert(!ft_build_group(g, 9, 3, "/data"));
++
++	uint8_t l[FT_LEN_ENUMERATE] = { 0 };
++	uint32_t ids[5] = { 0 };
++	assert(!ft_parse_enumerate(l, ids, 5));
++	ft_put32(l, 2);
++	ft_put32(l + 8, 11);
++	ft_put32(l + 16, 22);
++	assert(ft_parse_enumerate(l, ids, 5) == 2 && ids[0] == 11 && ids[1] == 22);
++	ft_put32(l, 6);
++	assert(ft_parse_enumerate(l, ids, 5) == -1);
++	ft_put32(l, UINT32_MAX);
++	assert(ft_parse_enumerate(l, ids, UINT32_MAX) == -1);
++	return 0;
++}
+diff --git a/services/fingerprint/tail-units b/services/fingerprint/tail-units
+index b05be95..54abaf6 100644
+--- a/services/fingerprint/tail-units
++++ b/services/fingerprint/tail-units
+@@ -6,6 +6,7 @@ fingerprint/sensor.conf:Worker=g6	multi-user.target.wants	g6-resident.service
+ fingerprint/sensor.conf:Worker=gf3626	multi-user.target.wants	gf3626-resident.service
+ fingerprint/sensor.conf:Worker=fpc	multi-user.target.wants	fpc-resident.service
+ fingerprint/sensor.conf:Worker=fpc-qtee	multi-user.target.wants	fpc-qtee-resident.service
++fingerprint/sensor.conf:Worker=focaltech	multi-user.target.wants	focaltech-resident.service
+ # The TEE's daemon, from phone.conf.
+ tee=beanpod	multi-user.target.wants	beanpod-daemon.service
+ tee=trustonic	multi-user.target.wants	trustonic-daemon.service
+diff --git a/services/fingerprint/uff/include/linux/qcom_qseecom.h b/services/fingerprint/uff/include/linux/qcom_qseecom.h
+index daed982..4445441 100644
+--- a/services/fingerprint/uff/include/linux/qcom_qseecom.h
++++ b/services/fingerprint/uff/include/linux/qcom_qseecom.h
+@@ -20,11 +20,17 @@ struct qcom_qseecom_lookup {
+ 	__u32 reserved;
+ };
+ 
++/*
++ * The application answers in the request: copy it back after the call. Without
++ * the flag only the response is returned.
++ */
++#define QCOM_QSEECOM_SEND_REQ_INOUT	(1U << 0)
++
+ struct qcom_qseecom_send {
+ 	__u32 app_id;
+ 	__u32 req_len;
+ 	__u32 rsp_len;
+-	__u32 reserved;
++	__u32 flags;	/* QCOM_QSEECOM_SEND_*; must be 0 in a SEND_DATA */
+ 	__u64 req_ptr;
+ 	__u64 rsp_ptr;
+ };
+@@ -51,4 +57,45 @@ struct qcom_qseecom_listener_buf {
+ #define QCOM_QSEECOM_IOC_LISTENER_REPLY \
+ 	_IOW(QCOM_QSEECOM_IOC_MAGIC, 5, struct qcom_qseecom_listener_buf)
+ 
++/**
++ * struct qcom_qseecom_load - load a trusted application image
++ * @img_ptr:	user pointer to the image: an ELF, or an .mdt followed by its
++ *		.bNN segment files
++ * @img_len:	length of the image in bytes
++ * @mdt_len:	length of the .mdt part, or 0 for a plain ELF
++ * @app_id:	out: the application's id
++ * @reserved:	must be 0
++ *
++ * The application stays loaded until the file that loaded it is closed.
++ */
++struct qcom_qseecom_load {
++	__u64 img_ptr;
++	__u32 img_len;
++	__u32 mdt_len;
++	__u32 app_id;
++	__u32 reserved;
++};
++
++/**
++ * struct qcom_qseecom_send_data - send with a side buffer
++ * @send:	as for %QCOM_QSEECOM_IOC_SEND
++ * @data_ptr:	user pointer to the side buffer; it is copied in before the
++ *		call and back out after it
++ * @data_len:	length of the side buffer, at most %QCOM_QSEECOM_MAX_SEND_BUF
++ * @data_offset: offset in the request where the side buffer's 32-bit
++ *		physical address is written (the legacy QSEECom
++ *		"modified command" convention)
++ */
++struct qcom_qseecom_send_data {
++	struct qcom_qseecom_send send;
++	__u64 data_ptr;
++	__u32 data_len;
++	__u32 data_offset;
++};
++
++#define QCOM_QSEECOM_IOC_LOAD \
++	_IOWR(QCOM_QSEECOM_IOC_MAGIC, 6, struct qcom_qseecom_load)
++#define QCOM_QSEECOM_IOC_SEND_DATA \
++	_IOWR(QCOM_QSEECOM_IOC_MAGIC, 7, struct qcom_qseecom_send_data)
++
+ #endif /* _UAPI_LINUX_QCOM_QSEECOM_H */
+diff --git a/services/fingerprint/uff/libfprint/uff.c b/services/fingerprint/uff/libfprint/uff.c
+index f661f74..b9436c0 100644
+--- a/services/fingerprint/uff/libfprint/uff.c
++++ b/services/fingerprint/uff/libfprint/uff.c
+@@ -130,6 +130,8 @@ static const FpIdEntry id_table[] = {
+     .platform_driver = "tee-fp", .platform_compatible = "fpc,fpc1542" },
+   { .udev_types = FPI_DEVICE_UDEV_SUBTYPE_PLATFORM,
+     .platform_driver = "tee-fp", .platform_compatible = "goodix,gf3626" },
++  { .udev_types = FPI_DEVICE_UDEV_SUBTYPE_PLATFORM,
++    .platform_driver = "tee-fp", .platform_compatible = "focaltech,ft9362" },
+   { .udev_types = 0 }
+ };
+ 

@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 04:35:47 +0100
+Subject: [PATCH] iommu/arm-smmu-qcom: share Iris page tables with CP_NON_PIXEL
+ on SC7280
+
+The SC7280's video codec has the same secure non-pixel context as the
+SM8450's. Set up the work queue that its page tables need here too.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
+index 0e52b9e48..9c869728d 100644
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
+@@ -787,7 +787,8 @@ static struct arm_smmu_device *qcom_smmu_create(struct arm_smmu_device *smmu,
+ 	qsmmu->data = data;
+ 	qsmmu->iris_reclaim = NULL;
+ 
+-	if (of_device_is_compatible(np, "qcom,sm8450-smmu-500") &&
++	if ((of_device_is_compatible(np, "qcom,sc7280-smmu-500") ||
++	     of_device_is_compatible(np, "qcom,sm8450-smmu-500")) &&
+ 	    !of_device_is_compatible(np, "qcom,adreno-smmu")) {
+ 		qsmmu->iris_reclaim = devm_alloc_ordered_workqueue(qsmmu->smmu.dev,
+ 								   "iris-pgtbl", WQ_MEM_RECLAIM);

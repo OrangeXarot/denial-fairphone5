@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 04:35:47 +0100
+Subject: [PATCH] arm64: dts: qcom: kodiak: add the video codec's secure
+ non-pixel context
+
+Stream 0x2184, mask 0x20, as secure_non_pixel_cb in the Fairphone 5's
+stock device tree.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/qcom/kodiak.dtsi | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/kodiak.dtsi b/arch/arm64/boot/dts/qcom/kodiak.dtsi
+index b885d0486..8ef096716 100644
+--- a/arch/arm64/boot/dts/qcom/kodiak.dtsi
++++ b/arch/arm64/boot/dts/qcom/kodiak.dtsi
+@@ -5066,6 +5066,11 @@ venus: video-codec@aa00000 {
+ 
+ 			status = "disabled";
+ 
++			secure-non-pixel {
++				compatible = "qcom,sm8450-iris-cp-nonpixel";
++				iommus = <&apps_smmu 0x2184 0x20>;
++			};
++
+ 			venus_opp_table: opp-table {
+ 				compatible = "operating-points-v2";
+ 

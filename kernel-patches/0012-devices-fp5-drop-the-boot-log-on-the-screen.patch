@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 02:23:17 +0100
+Subject: [PATCH] devices: fp5: drop the boot log on the screen
+
+It was for bring-up. The phone boots to Denial now, and the console drew
+over the bootloader's picture until msm took the display over.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ devices/fp5/kernel.config | 3 ---
+ 1 file changed, 3 deletions(-)
+
+diff --git a/devices/fp5/kernel.config b/devices/fp5/kernel.config
+index 1f2dffe9d..b676af327 100644
+--- a/devices/fp5/kernel.config
++++ b/devices/fp5/kernel.config
+@@ -3,9 +3,6 @@
+ # Fairphone 5 (QCM6490, the SM7325's long-life version)
+ CONFIG_BUILTIN_DTB_NAME="qcom/qcm6490-fairphone-fp5"
+ 
+-# Bring-up: the boot log on the screen until /init. Goes once the phone boots.
+-CONFIG_FRAMEBUFFER_CONSOLE=y
+-
+ # The boot userspace has no modules: what it needs before the root
+ # filesystem is mounted is built in.
+ CONFIG_OVERLAY_FS=y

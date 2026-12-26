@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:44:02 +0100
+Subject: [PATCH] media: i2c: dw9719: Ramp the DW9800K from where it holds the
+ lens
+
+The DW9800K leaves SHUTDOWN holding the lens at 512, like the DW9719
+class parts: read back right after waking on the Fairphone 5, nine times
+out of nine. The ramp started from zero, so its first step threw the lens
+from 512 to 16, a click that can be heard each time the ultrawide opens.
+
+Ramp it from the position it reads back too. Done by hand on the same
+lens, this makes no sound in four wakes out of four.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/i2c/dw9719.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/i2c/dw9719.c b/drivers/media/i2c/dw9719.c
+index 0541c7b5c..aec1ca27b 100644
+--- a/drivers/media/i2c/dw9719.c
++++ b/drivers/media/i2c/dw9719.c
+@@ -385,10 +385,12 @@ static int dw9719_resume(struct device *dev)
+ 		return ret;
+ 
+ 	/*
+-	 * The DW9719 class parts leave SHUTDOWN holding the lens mid-travel
+-	 * (0x200) by themselves: ramp from there, not from zero.
++	 * The DW9719 class parts and the DW9800K leave SHUTDOWN holding the
++	 * lens mid-travel (0x200) by themselves: ramp from there, not from
++	 * zero.
+ 	 */
+-	if (dw9719->model == DW9719 || dw9719->model == DW9719_EB) {
++	if (dw9719->model == DW9719 || dw9719->model == DW9719_EB ||
++	    dw9719->model == DW9800K) {
+ 		if (cci_read(dw9719->regmap, DW9719_VCM_CURRENT, &pos, NULL) ||
+ 		    pos > DW9719_MAX_FOCUS_POS)
+ 			pos = 0;

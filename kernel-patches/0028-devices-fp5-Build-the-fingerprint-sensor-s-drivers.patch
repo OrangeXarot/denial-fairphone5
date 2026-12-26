@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:57:29 +0100
+Subject: [PATCH] devices: fp5: Build the fingerprint sensor's drivers
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ devices/fp5/kernel.config | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/devices/fp5/kernel.config b/devices/fp5/kernel.config
+index 1e644ab41..5b78f3048 100644
+--- a/devices/fp5/kernel.config
++++ b/devices/fp5/kernel.config
+@@ -35,3 +35,7 @@ CONFIG_MFD_QCOM_PM8008=m
+ CONFIG_REGULATOR_QCOM_PM8008=m
+ # The camera modules' calibration EEPROMs
+ CONFIG_EEPROM_AT24=m
++
++# Fingerprint sensor: its SPI bus and its app belong to the secure world
++CONFIG_TEE_FP=m
++CONFIG_QCOM_QSEECOM_APP=m

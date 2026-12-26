@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:03:05 +0100
+Subject: [PATCH] devices: fp5: build the rear cameras' drivers
+
+The sensors and the motors that move their lenses. A sensor waits for its
+lens, and the whole camera graph waits for the sensors, so a missing
+motor driver would take the front camera away too.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ devices/fp5/kernel.config | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/devices/fp5/kernel.config b/devices/fp5/kernel.config
+index b676af327..1e644ab41 100644
+--- a/devices/fp5/kernel.config
++++ b/devices/fp5/kernel.config
+@@ -26,6 +26,10 @@ CONFIG_SND_SOC_QDSP6_Q6VOICE=m
+ 
+ # Cameras: camcc built in so its GDSCs exist when the CCI probes
+ CONFIG_SC_CAMCC_7280=y
++CONFIG_VIDEO_IMX800=m
++CONFIG_VIDEO_IMX858=m
++CONFIG_VIDEO_AK7375=m
++CONFIG_VIDEO_DW9719=m
+ CONFIG_VIDEO_S5KJN1=m
+ CONFIG_MFD_QCOM_PM8008=m
+ CONFIG_REGULATOR_QCOM_PM8008=m

@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 04:53:08 +0100
+Subject: [PATCH] braun: Add the IMX800 and IMX858 sensor profiles
+
+The gain is what the sensors' own limit registers give.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ services/camera/braun/sensors/imx800.toml | 6 ++++++
+ services/camera/braun/sensors/imx858.toml | 6 ++++++
+ 2 files changed, 12 insertions(+)
+ create mode 100644 services/camera/braun/sensors/imx800.toml
+ create mode 100644 services/camera/braun/sensors/imx858.toml
+
+diff --git a/services/camera/braun/sensors/imx800.toml b/services/camera/braun/sensors/imx800.toml
+new file mode 100644
+index 0000000..3e40ce9
+--- /dev/null
++++ b/services/camera/braun/sensors/imx800.toml
+@@ -0,0 +1,6 @@
++# Sony IMX800. Gain is 16384 / (16384 - code), as the sensor's own limit
++# registers (0x0084 to 0x0093) give it, to code 16128 (64x).
++black = 64
++white = 1000
++analogue_gain = { m0 = 0, c0 = 16384, m1 = -1, c1 = 16384 }
++max_gain = 16
+diff --git a/services/camera/braun/sensors/imx858.toml b/services/camera/braun/sensors/imx858.toml
+new file mode 100644
+index 0000000..df7f122
+--- /dev/null
++++ b/services/camera/braun/sensors/imx858.toml
+@@ -0,0 +1,6 @@
++# Sony IMX858. Gain is 1024 / (1024 - code), as the sensor's own limit
++# registers (0x0084 to 0x0093) give it.
++black = 64
++white = 1000
++analogue_gain = { m0 = 0, c0 = 1024, m1 = -1, c1 = 1024 }
++max_gain = 16

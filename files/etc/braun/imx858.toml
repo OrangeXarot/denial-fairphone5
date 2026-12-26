@@ -1,0 +1,11 @@
+# The Fairphone 5's ultrawide: Sony IMX858, 12 MP binned, DW9800K focus.
+# No colour calibration: it is not in this repository, see its README.
+
+role = "ultrawide"
+zoom = 0.6
+
+# Factory calibration in the module's EEPROM: 397 far, 748 near. Sweeping to 0
+# drives the lens into its stop, which knocks audibly.
+[focus]
+travel = [340, 800]
+start = 397
