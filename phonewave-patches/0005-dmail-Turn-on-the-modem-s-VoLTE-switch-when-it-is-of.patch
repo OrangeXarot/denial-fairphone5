@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 18:04:34 +0100
+Subject: [PATCH 5/8] dmail: Turn on the modem's VoLTE switch when it is off
+
+The Fairphone 5's modem starts with IMS voice disabled in its IMS Settings
+service, though it has picked the carrier's VoLTE profile. It then never
+looks for the connection manager, so every attempt ended after 10 minutes
+without a word from the modem. Android turns this switch on with its
+"4G calling" setting.
+
+Read the setting before each run and turn it on if the modem says it is
+off. A modem without the setting goes on as before.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ services/modem/dmail/src/ims.rs | 45 +++++++++++++++++++++++++++++++++
+ 1 file changed, 45 insertions(+)
+
+diff --git a/services/modem/dmail/src/ims.rs b/services/modem/dmail/src/ims.rs
+index 42ade7c..a5899b7 100644
+--- a/services/modem/dmail/src/ims.rs
++++ b/services/modem/dmail/src/ims.rs
+@@ -56,6 +56,10 @@ const QOS_BIND_SUBSCRIPTION: u16 = 0x2d;
+ const IMSA_REGISTER_INDICATIONS: u16 = 0x22;
+ const IMSA_REGISTRATION_CHANGED: u16 = 0x23;
+ const IMSA_BIND: u16 = 0x33;
++/// IMS Settings: which services the modem's IMS may run.
++const IMSS_SET_SERVICES: u16 = 0x8f;
++const IMSS_GET_SERVICES: u16 = 0x90;
++const IMSS_BIND: u16 = 0x98;
+ 
+ /// The connection manager the modem looks for on this side.
+ const DCM: u32 = 0x302;
+@@ -252,6 +256,30 @@ async fn client(id: u32, name: &str) -> Result<Client, String> {
+     Client::new(s.addr).map_err(|e| format!("{name}: {e}"))
+ }
+ 
++/// Whether the modem says its VoLTE switch, Android's "4G calling", is off.
++fn voice_off(services: &Message) -> bool {
++    matches!(services.tlv(0x11), Some(&[0]))
++}
++
++/// Turns the modem's VoLTE switch on. With it off the modem never looks for
++/// the connection manager (fp5, 2026-12-26).
++async fn allow_voice() -> Result<(), String> {
++    let qmi = |e: Error| format!("IMS settings: {e}");
++    let imss = client(service::IMS, "IMS settings").await?;
++    let bind = Message::request(IMSS_BIND).with(0x01, 0u32.to_le_bytes());
++    imss.call(bind, TIMEOUT).await.map_err(qmi)?;
++    let services = imss
++        .call(Message::request(IMSS_GET_SERVICES), TIMEOUT)
++        .await
++        .map_err(qmi)?;
++    if voice_off(&services) {
++        log("off in the modem; turning it on");
++        let on = Message::request(IMSS_SET_SERVICES).with(0x10, [1]);
++        imss.call(on, TIMEOUT).await.map_err(qmi)?;
++    }
++    Ok(())
++}
++
+ /// A WDS client for one mux, subscription and IP family.
+ async fn wds_on(
+     endpoint: Endpoint,
+@@ -423,6 +451,10 @@ impl<'a> Ims<'a> {
+         let qmi = |what: &'static str| move |e: Error| format!("{what}: {e}");
+         let net = |e: io::Error| format!("{LINK}: {e}");
+ 
++        // Not every modem has the switch: go on without it.
++        if let Err(e) = allow_voice().await {
++            log(e);
++        }
+         let imsa = client(service::IMSA, "IMSA").await?;
+         imsa.call(
+             Message::request(IMSA_BIND).with(0x10, 0u32.to_le_bytes()),
+@@ -778,6 +810,19 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn reads_the_volte_switch() {
++        let services = |tlvs: &[(u8, u8)]| {
++            tlvs.iter()
++                .fold(Message::request(IMSS_GET_SERVICES), |m, &(t, v)| {
++                    m.with(t, [v])
++                })
++        };
++        assert!(voice_off(&services(&[(0x11, 0), (0x19, 1)])));
++        assert!(!voice_off(&services(&[(0x11, 1), (0x19, 1)])));
++        assert!(!voice_off(&services(&[(0x19, 0)])));
++    }
++
+     #[test]
+     fn reads_link_address() {
+         let mut link = vec![0x90, 0x23, 0, 0, 0, 0];
+-- 
+2.98.0
+

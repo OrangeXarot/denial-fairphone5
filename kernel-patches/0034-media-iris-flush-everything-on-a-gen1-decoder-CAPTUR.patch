@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Vahiru <nekovahiru@gmail.com>
+Date: Sat, 26 Dec 2026 14:18:22 +0100
+Subject: [PATCH 34/38] media: iris: flush everything on a gen1 decoder CAPTURE
+ streamoff outside DRC
+
+Stopping CAPTURE while decoding sent HFI_FLUSH_OUTPUT. The firmware does
+not complete it and then answers no further command, so every later
+session fails to open until the driver is loaded again. Venus sends
+HFI_FLUSH_ALL there and keeps HFI_FLUSH_OUTPUT for a resolution change.
+
+On the Fairphone 5, closing a video halfway, CAPTURE first, wedged the
+video core every time. It no longer does.
+
+Link: https://github.com/gaokun3-dev/linux-patches/tree/main/patches/iris
+[OrangeXarot: shortened the comment, tested on QCM6490]
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../media/platform/qcom/iris/iris_hfi_gen1_command.c   | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index 47e9147a9..07850e218 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -198,7 +198,15 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 			if (V4L2_TYPE_IS_OUTPUT(plane))
+ 				flush_type = HFI_FLUSH_ALL;
+ 			else if (V4L2_TYPE_IS_CAPTURE(plane))
+-				flush_type = HFI_FLUSH_OUTPUT;
++				/*
++				 * Only a resolution change keeps the bitstream queued.
++				 * Any other stop flushes everything, as venus does: the
++				 * firmware does not complete an output flush here, and
++				 * then answers no command at all.
++				 */
++				flush_type = inst->sub_state & (IRIS_INST_SUB_DRC |
++								IRIS_INST_SUB_DRC_LAST) ?
++					     HFI_FLUSH_OUTPUT : HFI_FLUSH_ALL;
+ 
+ 			reinit_completion(&inst->flush_completion);
+ 
+-- 
+2.98.0
+

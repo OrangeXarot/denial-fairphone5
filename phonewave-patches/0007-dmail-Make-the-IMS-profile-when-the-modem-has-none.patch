@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 18:14:17 +0100
+Subject: [PATCH 7/8] dmail: Make the IMS profile when the modem has none
+
+The Fairphone 5's modem has three profiles: the carrier's internet APN and
+two for the emergency APN. None is for "ims", so the bearer would start on
+profile 2, an emergency one. Android makes the IMS profile from its APN
+list; do the same before the first run, IPv4v6 with the P-CSCF asked of the
+network.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ services/modem/dmail/src/ims.rs | 55 +++++++++++++++++++++++++++------
+ 1 file changed, 46 insertions(+), 9 deletions(-)
+
+diff --git a/services/modem/dmail/src/ims.rs b/services/modem/dmail/src/ims.rs
+index 0f02b56..951a116 100644
+--- a/services/modem/dmail/src/ims.rs
++++ b/services/modem/dmail/src/ims.rs
+@@ -48,11 +48,15 @@ const CALL_EMBEDDED: u8 = 1;
+ const TECHNOLOGY_LINK_LOCAL: u16 = 0x8888;
+ 
+ const WDS_START_NETWORK: u16 = 0x20;
++const WDS_CREATE_PROFILE: u16 = 0x27;
+ const WDS_GET_PROFILE_LIST: u16 = 0x2a;
+ const WDS_GET_PROFILE_SETTINGS: u16 = 0x2b;
+ const WDS_GET_CURRENT_SETTINGS: u16 = 0x2d;
+ const WDS_SET_IP_FAMILY: u16 = 0x4d;
+ const PROFILE_TYPE_3GPP: u8 = 0;
++const PDP_IPV4V6: u8 = 3;
++/// The IMS bit of a profile's APN type mask.
++const APN_TYPE_IMS: u64 = 1 << 1;
+ const QOS: u32 = 0x04;
+ const QOS_BIND_MUX: u16 = 0x2b;
+ const QOS_BIND_SUBSCRIPTION: u16 = 0x2d;
+@@ -252,13 +256,10 @@ fn parse_profile_apn(msg: &Message) -> Option<&str> {
+     std::str::from_utf8(trimmed).ok()
+ }
+ 
+-/// Finds the 3GPP WDS profile whose APN matches `apn` (case-insensitive),
+-/// falling back to `BEARER_PROFILE` if none matches or the query fails.
+-async fn find_profile(wds: &Client, apn: &str) -> u8 {
++/// Finds the 3GPP WDS profile whose APN matches `apn` (case-insensitive).
++async fn find_profile(wds: &Client, apn: &str) -> Result<Option<u8>, Error> {
+     let list_req = Message::request(WDS_GET_PROFILE_LIST).with(0x10, [PROFILE_TYPE_3GPP]);
+-    let Ok(list_reply) = wds.call(list_req, TIMEOUT).await else {
+-        return BEARER_PROFILE;
+-    };
++    let list_reply = wds.call(list_req, TIMEOUT).await?;
+     for (ptype, index) in parse_profile_indices(&list_reply) {
+         if ptype != PROFILE_TYPE_3GPP {
+             continue;
+@@ -267,10 +268,34 @@ async fn find_profile(wds: &Client, apn: &str) -> u8 {
+         if let Ok(settings) = wds.call(get_req, TIMEOUT).await
+             && parse_profile_apn(&settings).is_some_and(|a| a.eq_ignore_ascii_case(apn))
+         {
+-            return index;
++            return Ok(Some(index));
+         }
+     }
+-    BEARER_PROFILE
++    Ok(None)
++}
++
++/// A profile for the IMS bearer: IPv4v6, its P-CSCF asked of the network.
++fn ims_profile() -> Message {
++    Message::request(WDS_CREATE_PROFILE)
++        .with(0x01, [PROFILE_TYPE_3GPP])
++        .with(0x10, BEARER_APN.as_bytes())
++        .with(0x11, [PDP_IPV4V6])
++        .with(0x14, BEARER_APN.as_bytes())
++        .with(0x1f, [1])
++        .with(0xdd, APN_TYPE_IMS.to_le_bytes())
++}
++
++/// Gives the modem a profile for the IMS bearer if it has none. Android makes
++/// it from its APN list; without one, profile 2 can be another service's: the
++/// Fairphone 5's is the emergency APN (fp5, 2026-12-26).
++async fn ensure_profile() -> Result<(), String> {
++    let qmi = |e: Error| format!("IMS profile: {e}");
++    let wds = client(service::WDS, "WDS").await?;
++    if find_profile(&wds, BEARER_APN).await.map_err(qmi)?.is_none() {
++        wds.call(ims_profile(), TIMEOUT).await.map_err(qmi)?;
++        log(format!("made a modem profile for APN {BEARER_APN:?}"));
++    }
++    Ok(())
+ }
+ 
+ /// The running session's address: IPv6 in TLV 0x25 with its prefix length.
+@@ -506,6 +531,9 @@ impl<'a> Ims<'a> {
+         if let Err(e) = allow_voice().await {
+             log(e);
+         }
++        if let Err(e) = ensure_profile().await {
++            log(e);
++        }
+         let imsa = client(service::IMSA, "IMSA").await?;
+         imsa.call(
+             Message::request(IMSA_BIND).with(0x10, 0u32.to_le_bytes()),
+@@ -814,7 +842,8 @@ impl<'a> Ims<'a> {
+             let bearer_profile = match profile {
+                 Some(idx) => idx,
+                 None => {
+-                    let idx = find_profile(&wds, BEARER_APN).await;
++                    let found = find_profile(&wds, BEARER_APN).await;
++                    let idx = found.ok().flatten().unwrap_or(BEARER_PROFILE);
+                     if idx != BEARER_PROFILE {
+                         log(format!("using modem profile {idx} for APN {BEARER_APN:?}"));
+                     }
+@@ -964,6 +993,14 @@ mod tests {
+         assert_eq!(down.tlv(0x11), None);
+     }
+ 
++    #[test]
++    fn makes_a_profile_that_is_found_again() {
++        let made = ims_profile();
++        assert_eq!(parse_profile_apn(&made), Some(BEARER_APN));
++        assert_eq!(made.tlv(0x11), Some(&[3][..]));
++        assert_eq!(made.tlv(0xdd), Some(&[2, 0, 0, 0, 0, 0, 0, 0][..]));
++    }
++
+     #[test]
+     fn parses_wds_profile_list_and_apn() {
+         // Five 3GPP profiles as reported on China Unicom 460-01:
+-- 
+2.98.0
+

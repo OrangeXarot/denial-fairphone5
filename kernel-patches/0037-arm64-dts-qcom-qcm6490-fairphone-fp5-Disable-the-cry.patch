@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 15:52:15 +0100
+Subject: [PATCH 37/38] arm64: dts: qcom: qcm6490-fairphone-fp5: Disable the
+ crypto engine
+
+CRYPTO_DEV_QCE depends on BROKEN, so no driver takes the crypto engine.
+Two interconnect providers wait for it, and while any provider waits all
+of them keep their boot-time votes:
+
+  qnoc-sc7280 1580000.interconnect: sync_state() pending due to 1dfa000.crypto
+
+The memory ran at 2092 MHz from boot on. With the wait ended it idles at
+768 MHz.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts b/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts
+index 3ddd8f4c8..f1e4ffd7c 100644
+--- a/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts
++++ b/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts
+@@ -969,6 +969,14 @@ eeprom@51 {
+ 	};
+ };
+ 
++/*
++ * CRYPTO_DEV_QCE cannot be built, and the bus providers wait for its driver
++ * with every bus at its boot-time maximum.
++ */
++&crypto {
++	status = "disabled";
++};
++
+ &gcc {
+ 	protected-clocks = <GCC_CFG_NOC_LPASS_CLK>,
+ 			   <GCC_EDP_CLKREF_EN>,
+-- 
+2.98.0
+

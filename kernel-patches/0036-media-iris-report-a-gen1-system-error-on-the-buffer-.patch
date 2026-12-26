@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 14:18:22 +0100
+Subject: [PATCH 36/38] media: iris: report a gen1 system error on the buffer
+ queues
+
+After a system error the driver only marked its instances as failed. It
+then returned each queued buffer at once with an error, and a client that
+queues it again loops forever: Android's video service used four cores
+until it was killed. Signal the error on the queues, as the session error
+path does, so the client gets -EIO.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index ffa98139f..131d44893 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -228,8 +228,10 @@ iris_hfi_gen1_sys_event_notify(struct iris_core *core, void *packet)
+ 	core->state = IRIS_CORE_ERROR;
+ 
+ 	mutex_lock(&core->lock);
+-	list_for_each_entry(instance, &core->instances, list)
++	list_for_each_entry(instance, &core->instances, list) {
+ 		iris_inst_change_state(instance, IRIS_INST_ERROR);
++		iris_vb2_queue_error(instance);
++	}
+ 	mutex_unlock(&core->lock);
+ 
+ 	schedule_delayed_work(&core->sys_error_handler, msecs_to_jiffies(10));
+-- 
+2.98.0
+

@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 18:21:06 +0100
+Subject: [PATCH] dmail: Restart the radio once after preparing the modem for
+ VoLTE
+
+The Fairphone 5's modem reads its VoLTE switch and the IMS profile as the
+radio turns on. Set while it was registered, they did nothing for 45 s;
+after a radio restart VoLTE registered within seconds. Prepare the modem as
+dmail starts, not before every run, and restart the radio if anything
+changed and no call is on.
+
+Tested on a Fairphone 5: from switch off and no profile, VoLTE
+registered 7 s after dmail started.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ services/modem/dmail/DESIGN.md     |  7 ++++++
+ services/modem/dmail/src/daemon.rs | 13 ++++++++++-
+ services/modem/dmail/src/ims.rs    | 35 +++++++++++++++++++-----------
+ 3 files changed, 41 insertions(+), 14 deletions(-)
+
+diff --git a/services/modem/dmail/DESIGN.md b/services/modem/dmail/DESIGN.md
+index 54e9afc..ac7929b 100644
+--- a/services/modem/dmail/DESIGN.md
++++ b/services/modem/dmail/DESIGN.md
+@@ -405,6 +405,13 @@ step waits on the one before it, never on a timer.
+    phone (nx809j, 2026-11-02). There is no bearer for emergency calls; they
+    go over 2G/3G.
+ 
++Two more things the modem may lack, which Android sets up on it (fp5,
++2026-12-26): its VoLTE switch in the IMS Settings service, Android's "4G
++calling", and a modem profile for APN `ims`. dmail looks at both as it starts
++and sets what is missing. The modem reads them as the radio turns on, so dmail
++then restarts the radio once, unless a call is on. With either missing, or
++without the restart, the modem never spoke to the connection manager.
++
+ dmail follows IMSA's registration indications and publishes them in
+ `Modem1.Ims`. The modem only starts IMS while it is voice-centric with VoLTE
+ preferred: data-centric it never asked for the bearer (nx809j, 2026-11-02).
+diff --git a/services/modem/dmail/src/daemon.rs b/services/modem/dmail/src/daemon.rs
+index 71109c4..298d16d 100644
+--- a/services/modem/dmail/src/daemon.rs
++++ b/services/modem/dmail/src/daemon.rs
+@@ -428,6 +428,7 @@ impl Daemon<'_> {
+             life.import_stored(self).await;
+         }
+         life.connect(self).await;
++        let ims_changed = self.device.ims.is_some() && ims::prepare().await;
+         if let Some(task) = life.start_ims(self, ims_tx).await {
+             life._tasks.push(task);
+         }
+@@ -436,6 +437,16 @@ impl Daemon<'_> {
+             Ok(calls) => life.update_calls(self, calls).await,
+             Err(e) => log(format!("calls: {e}")),
+         }
++        if ims_changed && life.calls.is_empty() && self.settings.radio_enabled {
++            log("restarting the radio for VoLTE");
++            match life.restart_radio().await {
++                Ok(()) => {
++                    life.refresh_network(self, &mut props).await;
++                    life.connect(self).await;
++                }
++                Err(e) => log(format!("restarting the radio: {e}")),
++            }
++        }
+ 
+         let end = loop {
+             let commands = &self.commands;
+@@ -1694,6 +1705,7 @@ impl Life {
+                     let _ = reply.try_send(Err(Error::NotReady("a call is on".into())));
+                     return;
+                 }
++                log("restarting the radio, as asked");
+                 let done = self.restart_radio().await;
+                 let restarted = done.is_ok();
+                 let _ = reply.try_send(done);
+@@ -1852,7 +1864,6 @@ impl Life {
+     /// service again, even after a refusal (DESIGN.md, Open, 1). Publishes
+     /// nothing: the caller answers first.
+     async fn restart_radio(&mut self) -> Result<(), Error> {
+-        log("restarting the radio, as asked");
+         let failed = |e: qmi::Error| Error::Failed(format!("the modem refused: {e}"));
+         self.end_session().await;
+         modem::set_low_power(&self.m.dms).await.map_err(failed)?;
+diff --git a/services/modem/dmail/src/ims.rs b/services/modem/dmail/src/ims.rs
+index 951a116..3a82ebf 100644
+--- a/services/modem/dmail/src/ims.rs
++++ b/services/modem/dmail/src/ims.rs
+@@ -288,14 +288,29 @@ fn ims_profile() -> Message {
+ /// Gives the modem a profile for the IMS bearer if it has none. Android makes
+ /// it from its APN list; without one, profile 2 can be another service's: the
+ /// Fairphone 5's is the emergency APN (fp5, 2026-12-26).
+-async fn ensure_profile() -> Result<(), String> {
++async fn ensure_profile() -> Result<bool, String> {
+     let qmi = |e: Error| format!("IMS profile: {e}");
+     let wds = client(service::WDS, "WDS").await?;
+-    if find_profile(&wds, BEARER_APN).await.map_err(qmi)?.is_none() {
++    let missing = find_profile(&wds, BEARER_APN).await.map_err(qmi)?.is_none();
++    if missing {
+         wds.call(ims_profile(), TIMEOUT).await.map_err(qmi)?;
+         log(format!("made a modem profile for APN {BEARER_APN:?}"));
+     }
+-    Ok(())
++    Ok(missing)
++}
++
++/// Sets up what the modem needs for VoLTE and may lack. Whether it changed
++/// anything: the modem reads it as the radio turns on. Not every modem has
++/// the switch, so a failure only shows in the journal.
++pub async fn prepare() -> bool {
++    let changed = |r: Result<bool, String>| {
++        r.unwrap_or_else(|e| {
++            log(e);
++            false
++        })
++    };
++    let switched = changed(allow_voice().await);
++    changed(ensure_profile().await) || switched
+ }
+ 
+ /// The running session's address: IPv6 in TLV 0x25 with its prefix length.
+@@ -339,7 +354,7 @@ fn voice_off(services: &Message) -> bool {
+ 
+ /// Turns the modem's VoLTE switch on. With it off the modem never looks for
+ /// the connection manager (fp5, 2026-12-26).
+-async fn allow_voice() -> Result<(), String> {
++async fn allow_voice() -> Result<bool, String> {
+     let qmi = |e: Error| format!("IMS settings: {e}");
+     let imss = client(service::IMS, "IMS settings").await?;
+     let bind = Message::request(IMSS_BIND).with(0x01, 0u32.to_le_bytes());
+@@ -348,12 +363,13 @@ async fn allow_voice() -> Result<(), String> {
+         .call(Message::request(IMSS_GET_SERVICES), TIMEOUT)
+         .await
+         .map_err(qmi)?;
+-    if voice_off(&services) {
++    let off = voice_off(&services);
++    if off {
+         log("off in the modem; turning it on");
+         let on = Message::request(IMSS_SET_SERVICES).with(0x10, [1]);
+         imss.call(on, TIMEOUT).await.map_err(qmi)?;
+     }
+-    Ok(())
++    Ok(off)
+ }
+ 
+ /// A WDS client for one mux, subscription and IP family.
+@@ -527,13 +543,6 @@ impl<'a> Ims<'a> {
+         let qmi = |what: &'static str| move |e: Error| format!("{what}: {e}");
+         let net = |e: io::Error| format!("{LINK}: {e}");
+ 
+-        // Not every modem has the switch: go on without it.
+-        if let Err(e) = allow_voice().await {
+-            log(e);
+-        }
+-        if let Err(e) = ensure_profile().await {
+-            log(e);
+-        }
+         let imsa = client(service::IMSA, "IMSA").await?;
+         imsa.call(
+             Message::request(IMSA_BIND).with(0x10, 0u32.to_le_bytes()),
+-- 
+2.98.0
+

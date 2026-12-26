@@ -2,7 +2,7 @@
 
 An unofficial port of [Denial Mobile](https://denialwm.org/) (Arch Linux ARM with the Denial shell) to the Fairphone 5 (`fp5`, QCM6490). It runs on the [Perpetua kernel](https://github.com/denialwm/linux-perpetua) with a set of patches, plus a device folder for [phonewave](https://github.com/denialwm/phonewave) and a few files on the phone.
 
-> **Experimental.** See [Known problems](#known-problems). **Calls have never been tried, emergency calls included: do not rely on this phone for them.** There is no one-step installer. You need an unlocked bootloader, a way back to a working system, and to be comfortable with `fastboot`. Installing erases your data. This is not made or supported by the Denial project or by Fairphone.
+> **Experimental.** See [Known problems](#known-problems). **Calls have only been tried with a voicemail service, and emergency calls never: do not rely on this phone for them.** There is no one-step installer. You need an unlocked bootloader, a way back to a working system, and to be comfortable with `fastboot`. Installing erases your data. This is not made or supported by the Denial project or by Fairphone.
 
 Everything below was seen on one phone, coming from the stock release `FP5.VT34.C.120.20261029` (Android 15), on kernel 7.4.0.
 
@@ -13,21 +13,25 @@ Everything below was seen on one phone, coming from the stock release `FP5.VT34.
 | Display, touch, GPU | Works | 24 starts in a row without a display error |
 | Wi-Fi, Bluetooth | Works | Bluetooth tried with headphones |
 | Mobile data (4G) | Partly tested | Registers and the data session comes up; traffic was not measured |
-| Calls, VoLTE, SMS | Not tested | The audio routes and the VoLTE settings are there |
+| SMS | Works | Sent to the phone's own number and received |
+| VoLTE | Works | Registers by itself after a restart, with `phonewave-patches/0005`-`0008`. Tried with one carrier |
+| Calls | Partly tested | Outgoing, over VoLTE and over 3G, heard on the loudspeaker; mute and switching to the earpiece follow. Not tried: an incoming call, the earpiece by ear, whether the other side hears you |
 | Speakers, microphones | Works | |
 | Cameras (main, ultrawide, front) | Works | Photos. Colours need a calibration that is not included, see below. No optical stabilisation: it has no driver |
 | Fingerprint | Works | Enrol in Settings, unlock from the lock screen. The PIN is needed first after a restart |
-| Video decoding | Works | H.264, HEVC and VP9, frames equal to software decoding |
+| Video decoding | Works | H.264, HEVC and VP9, frames equal to software decoding. Seeking, replaying and closing halfway need `kernel-patches/0034` and `0035` |
 | Video encoding, screen recording | Works | Without `kernel-patches/0030`-`0032`, starting an encode resets the phone |
 | Android apps | Works | Through Droidloom |
 | Sensors | Found | Accelerometer, gyroscope, magnetometer, light, proximity. Rotation and proximity not checked in use |
 | Vibration | Not confirmed | The motor takes commands |
-| Sleep, battery life | Not tested | |
+| Sleep | Off | Suspend works and wakes cleanly in tests, but no battery gain has been measured and the chip does not reach its deepest state. Denial's default, sleep off, stays |
+| Battery life | Partly tested | About 50-110 mA with the screen off, awake |
 | NFC, GPS, video over USB-C | Not tested | |
 
 ## Known problems
 
-- **The firmware of the video chip reported an error** twice while an Android app played a video. The cause is unknown. `kernel-patches/0029` fixes what it led to, a kernel fault that hung the next restart; the error did not come back in later tests, so that path has not been run again.
+- **A seek in the instant after a video changes resolution** can still fail that one video. The video chip itself goes on working.
+- **Denial's `dmail` package does not have the VoLTE patches yet.** While `dmail.service.d/50-fp5-volte.conf` is there, the phone runs the patched copy and updates of the package have no effect. Delete that file to go back.
 - **HEVC recordings are coded at the padded height** (1088 lines for 1080).
 - **`HW configuration is not supported`** from the rear cameras in the kernel log at boot is harmless: the driver is waiting for the lens motor.
 - **Denial's packages do not know this phone yet.** The files under `files/` are laid beside them by hand. If a later package brings its own `focaltech-worker` or Fairphone 5 audio profile, `pacman` reports a file conflict: remove the ones from here first.
@@ -35,6 +39,9 @@ Everything below was seen on one phone, coming from the stock release `FP5.VT34.
 
 Found and fixed on the way:
 
+- **The phone overheated after a video** (processor at 87 °C). Seeking, replaying or closing a video halfway crashed the video chip's firmware, and Android's video service then looped on four cores (`0034`-`0036`). `0029` fixes a kernel fault that the same error led to.
+- **The memory ran at full speed all the time.** The crypto engine has no driver in this kernel, and while it was missing no bus dropped its boot-time request. A second unused crypto block kept the main crystal on in sleep (`0037`, `0038`).
+- **VoLTE never registered.** The modem starts with its VoLTE switch off and without a profile for the `ims` APN, and reads both only as the radio turns on. Android sets them up; now `dmail` does (`phonewave-patches/0005`-`0008`).
 - **Black screen in the boot userspace.** The display block was reset and the panel held in reset while the driver was still waiting (`0007`, `0008`).
 - **Freeze as the display driver starts** (10 starts of 11). A late reset of the display block, which no command-mode panel on this chip had gone through before (`0009`).
 - **No picture in about 1 start of 14.** The driver answered an error left by the bootloader with a controller reset, in the middle of starting up (`0011`).
@@ -45,8 +52,8 @@ Found and fixed on the way:
 
 | Path | Contents |
 | --- | --- |
-| `kernel-patches/` | 33 patches for linux-perpetua, branch `perpetua/v7.4` at `0b5702555`. Apply in order: sound (`0001`-`0003`), boot and device (`0004`-`0006`), display (`0007`-`0012`), cameras (`0013`-`0023`), fingerprint (`0024`-`0028`), video (`0029`-`0033`) |
-| `phonewave-patches/` | 4 patches for phonewave `main` at `193ee39`: audio profile, camera sensors, fingerprint, device folder with the boot image's build script |
+| `kernel-patches/` | 38 patches for linux-perpetua, branch `perpetua/v7.4` at `0b5702555`. Apply in order: sound (`0001`-`0003`), boot and device (`0004`-`0006`), display (`0007`-`0012`), cameras (`0013`-`0023`), fingerprint (`0024`-`0028`), video (`0029`-`0036`), power (`0037`-`0038`) |
+| `phonewave-patches/` | 8 patches for phonewave `main` at `193ee39`: audio profile, camera sensors, fingerprint, device folder with the boot image's build script (`0001`-`0004`), VoLTE (`0005`-`0008`) |
 | `files/` | What goes on the installed system until Denial's packages have it |
 | `tools/kernel-release.sh` | Builds the kernel and lays it out for the boot image script |
 
@@ -81,6 +88,16 @@ PERPETUA_BUILD=../perpetua-build PHONEWAVE_KERNEL=../linux-perpetua PHONEWAVE_VA
 
 The fingerprint reader needs `focaltech-worker` and a libfprint that knows the sensor. Both come out of phonewave's own recipe, `image/recipes/fingerprint-phonewave`, with these patches applied. Put them where the files here look for them: `/usr/lib/phonewave-fingerprint/focaltech-worker` and `/usr/local/lib/fp5/libfprint-2.so.2`.
 
+VoLTE needs `dmail` built with the patches above. From the phonewave checkout, with the Rust target `aarch64-unknown-linux-gnu` and an `aarch64-linux-gnu-gcc`:
+
+```sh
+cd services/modem/dmail
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+    cargo build --release --locked --target aarch64-unknown-linux-gnu
+```
+
+Put `target/aarch64-unknown-linux-gnu/release/dmail` on the phone as `/usr/local/lib/dmail-fp5/dmail`. Without it, leave `files/etc/systemd/system/dmail.service.d` out: the modem service would not start.
+
 ## Installing
 
 These are working notes, not a tested guide.
@@ -106,6 +123,8 @@ If you try this, please open an issue with what happened.
 - [Luca Weiss](https://github.com/z3ntu) and the [sc7280-mainline](https://github.com/sc7280-mainline/linux) developers: the Fairphone 5 in mainline Linux, the rear camera drivers and the audio codec. Bhushan Shah: the voice call nodes.
 - [Marcus Ramberg](https://github.com/marcusramberg): how the fingerprint sensor's secure app is talked to ([fp5-fingerprint-tools](https://github.com/marcusramberg/fp5-fingerprint-tools), [libfprint](https://github.com/marcusramberg/libfprint)).
 - [LuCiLuna](https://github.com/LuCiLuna): why a video encode resets the phone, found on the [OnePlus 9 Pro](https://github.com/LuCiLuna/oneplus9pro-arch/issues/4), and `kernel-patches/0033`.
+- Vahiru and Akisaira, in [gaokun3-dev/linux-patches](https://github.com/gaokun3-dev/linux-patches): the video seek and close fixes, `kernel-patches/0034` and `0035`.
+- [Tesget](https://github.com/Tesget512): finding the IMS profile by its APN, `phonewave-patches/0006`, from [phonewave#143](https://github.com/denialwm/phonewave/pull/143).
 - Each imported patch keeps its author.
 - Developed by [OrangeXarot](https://github.com/OrangeXarot) with Claude Code.
 

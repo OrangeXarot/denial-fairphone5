@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Vahiru <nekovahiru@gmail.com>
+Date: Sat, 26 Dec 2026 14:18:22 +0100
+Subject: [PATCH 35/38] media: iris: keep the gen1 decoder session loaded
+ across a seek
+
+A seek stops CAPTURE and OUTPUT and starts both again. The driver stopped
+the session, released its resources and configured it again, and the
+firmware then crashed with a system error (0xdeadbead). Flush the session
+and continue it instead, as venus does, and stop it on close.
+
+A seek also ends a drain. Without that, a video played again from its end
+returned its first buffer as the last one, and nothing after it.
+
+On the Fairphone 5, seeking and replaying crashed the video core every
+time. Both now work with H.264 and VP9.
+
+Link: https://github.com/gaokun3-dev/linux-patches/tree/main/patches/iris
+[OrangeXarot: no module parameter, end the drain, folded in the fix by Akisaira <akisaira@outlook.com>
+ that configures the output port when a source change is waiting]
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../qcom/iris/iris_hfi_gen1_command.c         | 30 +++++++++++++++++++
+ .../media/platform/qcom/iris/iris_instance.h  |  2 ++
+ drivers/media/platform/qcom/iris/iris_vdec.c  | 25 ++++++++++++++--
+ drivers/media/platform/qcom/iris/iris_vidc.c  |  3 ++
+ 4 files changed, 57 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+index 07850e218..44f4e29a2 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_command.c
+@@ -220,7 +220,37 @@ static int iris_hfi_gen1_session_stop(struct iris_inst *inst, u32 plane)
+ 				inst->flush_responses_pending++;
+ 				ret = iris_wait_for_session_response(inst, true);
+ 			}
++		} else if (V4L2_TYPE_IS_OUTPUT(plane) &&
++			   inst->state == IRIS_INST_INPUT_STREAMING &&
++			   inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES) {
++			/*
++			 * OUTPUT streamoff after CAPTURE streamoff: a seek, or a close.
++			 * Flush and keep the session loaded and started, as venus does.
++			 * The next streamon continues it, or iris_close() stops it.
++			 */
++			reinit_completion(&inst->flush_completion);
++
++			flush_pkt.shdr.hdr.size = sizeof(struct hfi_session_flush_pkt);
++			flush_pkt.shdr.hdr.pkt_type = HFI_CMD_SESSION_FLUSH;
++			flush_pkt.shdr.session_id = inst->session_id;
++			flush_pkt.flush_type = HFI_FLUSH_ALL;
++
++			ret = iris_hfi_queue_cmd_write(core, &flush_pkt, flush_pkt.shdr.hdr.size);
++			if (!ret) {
++				inst->flush_responses_pending++;
++				ret = iris_wait_for_session_response(inst, true);
++			}
++			if (!ret) {
++				inst->seek_resume = true;
++				/*
++				 * A seek also ends a drain, or the next CAPTURE
++				 * streamon returns its first buffer as the last one.
++				 */
++				ret = iris_inst_change_sub_state(inst, IRIS_INST_SUB_DRAIN |
++								 IRIS_INST_SUB_DRAIN_LAST, 0);
++			}
+ 		} else if (inst->sub_state & IRIS_INST_SUB_LOAD_RESOURCES) {
++			inst->seek_resume = false;
+ 			reinit_completion(&inst->completion);
+ 			iris_hfi_gen1_packet_session_cmd(inst, &pkt, HFI_CMD_SESSION_STOP);
+ 			ret = iris_hfi_queue_cmd_write(core, &pkt, pkt.shdr.hdr.size);
+diff --git a/drivers/media/platform/qcom/iris/iris_instance.h b/drivers/media/platform/qcom/iris/iris_instance.h
+index 771269e70..9f6a614d6 100644
+--- a/drivers/media/platform/qcom/iris/iris_instance.h
++++ b/drivers/media/platform/qcom/iris/iris_instance.h
+@@ -56,6 +56,7 @@ struct iris_hfi_session_ops;
+  * @metadata_idx: index for metadata buffer
+  * @codec: codec type
+  * @last_buffer_dequeued: a flag to indicate that last buffer is sent by driver
++ * @seek_resume: a decoder session was flushed but not stopped, the next streamon continues it
+  * @last_buf_ns: start time of received input buffer for current one second FPS window
+  * @frame_counter: input buffer counter for current one second FPS window
+  * @frame_rate: frame rate of current instance
+@@ -104,6 +105,7 @@ struct iris_inst {
+ 	u32				metadata_idx;
+ 	u32				codec;
+ 	bool				last_buffer_dequeued;
++	bool				seek_resume;
+ 	u64				last_buf_ns;
+ 	u32				frame_counter;
+ 	u32				frame_rate;
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index 0dd33ff44..9d6f00aa6 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -370,6 +370,15 @@ int iris_vdec_streamon_input(struct iris_inst *inst)
+ {
+ 	int ret;
+ 
++	if (inst->seek_resume) {
++		/* the session was only flushed, nothing to set up again */
++		inst->frame_counter = 0;
++		ret = iris_process_streamon_input(inst);
++		if (!ret && inst->state == IRIS_INST_STREAMING)
++			inst->seek_resume = false;
++		return ret;
++	}
++
+ 	ret = iris_set_properties(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+ 	if (ret)
+ 		return ret;
+@@ -402,9 +411,16 @@ int iris_vdec_streamon_output(struct iris_inst *inst)
+ 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
+ 	int ret;
+ 
+-	ret = hfi_ops->session_set_config_params(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+-	if (ret)
+-		return ret;
++	/*
++	 * After a seek the output port is still configured, only the DPBs go
++	 * back, unless a source change is waiting for this streamon.
++	 */
++	if (!inst->seek_resume ||
++	    inst->sub_state & (IRIS_INST_SUB_FIRST_IPSC | IRIS_INST_SUB_DRC)) {
++		ret = hfi_ops->session_set_config_params(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
++		if (ret)
++			return ret;
++	}
+ 
+ 	iris_get_internal_buffers(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+ 
+@@ -424,6 +440,9 @@ int iris_vdec_streamon_output(struct iris_inst *inst)
+ 	if (ret)
+ 		goto error;
+ 
++	if (inst->state == IRIS_INST_STREAMING)
++		inst->seek_resume = false;
++
+ 	return ret;
+ 
+ error:
+diff --git a/drivers/media/platform/qcom/iris/iris_vidc.c b/drivers/media/platform/qcom/iris/iris_vidc.c
+index 9d2969339..4f6616f3e 100644
+--- a/drivers/media/platform/qcom/iris/iris_vidc.c
++++ b/drivers/media/platform/qcom/iris/iris_vidc.c
+@@ -321,6 +321,9 @@ int iris_close(struct file *filp)
+ 	vb2_queue_release(v4l2_m2m_get_dst_vq(inst->m2m_ctx));
+ 	vb2_queue_release(v4l2_m2m_get_src_vq(inst->m2m_ctx));
+ 	mutex_lock(&inst->lock);
++	/* A session flushed at streamoff is still loaded and started. */
++	if (inst->seek_resume)
++		inst->hfi_session_ops->session_stop(inst, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+ 	iris_session_close(inst);
+ 	iris_inst_change_state(inst, IRIS_INST_DEINIT);
+ 	iris_v4l2_fh_deinit(inst, filp);
+-- 
+2.98.0
+
