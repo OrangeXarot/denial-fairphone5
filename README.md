@@ -11,7 +11,7 @@ Everything below was seen on one phone, coming from the stock release `FP5.VT34.
 | Feature | Status | Notes |
 | --- | --- | --- |
 | Display, touch, GPU | Works | 24 starts in a row without a display error |
-| Wi-Fi, Bluetooth | Works | Bluetooth: scanning only was tried |
+| Wi-Fi, Bluetooth | Works | Bluetooth tried with headphones |
 | Mobile data (4G) | Partly tested | Registers and the data session comes up; traffic was not measured |
 | Calls, VoLTE, SMS | Not tested | The audio routes and the VoLTE settings are there |
 | Speakers, microphones | Works | |
