@@ -1,0 +1,42 @@
+From 63706d2fc670ffaeac5e8a60452f398668b30aef Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:23:36 +0100
+Subject: [PATCH 12/13] ucm: Fairphone 5: keep a mic running in headset calls
+
+The Bluetooth device turned the phone's mic off, and with no mic running the
+DSP sends the other side silence only, without the headset's speech mixed in.
+Leave the mic on at -84 dB instead.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf    | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf b/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf
+index 6949014..fac46dd 100644
+--- a/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf
++++ b/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf
+@@ -135,7 +135,10 @@ SectionDevice."Bluetooth" {
+ 	]
+ 
+ 	EnableSequence [
+-		cset "name='TX SMIC MUX0' ZERO"
++		# On, at -84 dB: with no mic running, the DSP sends silence only,
++		# whatever is mixed in.
++		cset "name='TX_DEC0 Volume' 0"
++		cset "name='TX SMIC MUX0' ADC0"
+ 		cset "name='Amplifier L PCM Playback Volume' 0"
+ 		cset "name='Amplifier R PCM Playback Volume' 0"
+ 		cset "name='VoiceMMode1 RX Record Switch' 1"
+@@ -145,6 +148,7 @@ SectionDevice."Bluetooth" {
+ 	DisableSequence [
+ 		cset "name='VoiceMMode1 TX Playback Switch' 0"
+ 		cset "name='VoiceMMode1 RX Record Switch' 0"
++		cset "name='TX_DEC0 Volume' 84"
+ 	]
+ 
+ 	Value {
+-- 
+2.98.0
+

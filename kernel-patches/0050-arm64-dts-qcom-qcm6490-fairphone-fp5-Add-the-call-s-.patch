@@ -1,0 +1,75 @@
+From e93c37755eda7e7b873d6af9262a9ecd1204c1d2 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 13:55:22 +0100
+Subject: [PATCH 50/51] arm64: dts: qcom: qcm6490-fairphone-fp5: Add the call's
+ ports for the CPU
+
+PCM 4 records the received speech of a call and plays into the sent
+speech, for Bluetooth headsets.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../boot/dts/qcom/qcm6490-fairphone-fp5.dts   | 39 +++++++++++++++++++
+ 1 file changed, 39 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts b/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts
+index f9f298a0b..186e1984c 100644
+--- a/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts
++++ b/arch/arm64/boot/dts/qcom/qcm6490-fairphone-fp5.dts
+@@ -1540,6 +1540,12 @@ dai@127 {
+ 	};
+ };
+ 
++&q6asmdai {
++	dai@3 {
++		reg = <MSM_FRONTEND_DAI_MULTIMEDIA4>;
++	};
++};
++
+ &qup_spi13_cs {
+ 	drive-strength = <6>;
+ 	bias-disable;
+@@ -1676,6 +1682,39 @@ cpu {
+ 		};
+ 	};
+ 
++	/* PCM 4: a call through the CPU, for Bluetooth headsets */
++	mm4-dai-link {
++		link-name = "MultiMedia4";
++
++		cpu {
++			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA4>;
++		};
++	};
++
++	voice-record-rx-dai-link {
++		link-name = "Voice Downlink Capture";
++
++		cpu {
++			sound-dai = <&q6afedai VOICE_RECORD_RX>;
++		};
++
++		platform {
++			sound-dai = <&q6routing>;
++		};
++	};
++
++	voice-playback-tx-dai-link {
++		link-name = "Voice Uplink Playback";
++
++		cpu {
++			sound-dai = <&q6afedai VOICE_PLAYBACK_TX>;
++		};
++
++		platform {
++			sound-dai = <&q6routing>;
++		};
++	};
++
+ 	i2s-dai-link {
+ 		link-name = "Quinary MI2S Playback";
+ 
+-- 
+2.98.0
+

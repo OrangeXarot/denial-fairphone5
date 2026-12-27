@@ -1,0 +1,44 @@
+From 7e07e350895c8ec1a87efe1833ae9abc33b91dcb Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 13:45:30 +0100
+Subject: [PATCH 09/13] ucm: Fairphone 5: a louder loudspeaker in calls
+
+Both amplifiers at -5 dB instead of the bottom one alone at -15 dB.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf  | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf b/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf
+index f2c1a03..37af91e 100644
+--- a/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf
++++ b/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf
+@@ -86,16 +86,19 @@ SectionDevice."Speaker" {
+ 
+ 	EnableSequence [
+ 		cset "name='TX SMIC MUX0' SWR_DMIC0"
+-		# Stock plays loudspeaker calls on the bottom amplifier alone
+-		cset "name='Amplifier L PCM Playback Volume' 0"
++		# Both amplifiers: the bottom one alone, as stock has it, at the
++		# level music gets was too quiet to notice.
++		cset "name='Amplifier L Profile Set' Music"
+ 		cset "name='Amplifier R Profile Set' Music"
+-		# -15 dB
+-		cset "name='Amplifier R PCM Playback Volume' 300"
++		# -5 dB
++		cset "name='Amplifier L PCM Playback Volume' 340"
++		cset "name='Amplifier R PCM Playback Volume' 340"
+ 		cset "name='VoiceMMode1 RX Mute' 0"
+ 	]
+ 
+ 	DisableSequence [
+ 		cset "name='VoiceMMode1 RX Mute' 1"
++		cset "name='Amplifier L PCM Playback Volume' 0"
+ 		cset "name='Amplifier R PCM Playback Volume' 0"
+ 	]
+ 
+-- 
+2.98.0
+

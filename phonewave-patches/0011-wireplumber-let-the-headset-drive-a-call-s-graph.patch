@@ -1,0 +1,48 @@
+From 2f74c4c9649c2023baa21008b26b11b7ff5c6bad Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:16:55 +0100
+Subject: [PATCH 11/13] wireplumber: let the headset drive a call's graph
+
+With the sound card's node as the driver, PipeWire 1.6.12 sent a hands-free
+headset silence only, though the speech reached its sink. Give the call's
+nodes the lowest driver priority.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wireplumber/wireplumber.conf.d/54-call-bluetooth.conf   | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/image/rootfs/usr/share/wireplumber/wireplumber.conf.d/54-call-bluetooth.conf b/image/rootfs/usr/share/wireplumber/wireplumber.conf.d/54-call-bluetooth.conf
+index db074cd..8148aac 100644
+--- a/image/rootfs/usr/share/wireplumber/wireplumber.conf.d/54-call-bluetooth.conf
++++ b/image/rootfs/usr/share/wireplumber/wireplumber.conf.d/54-call-bluetooth.conf
+@@ -2,13 +2,15 @@
+ # call hears, its source what the other side says. Only callaudio may use
+ # them: as ordinary devices they could become the default, and a notification
+ # would play into the call.
++# The headset sets the pace, not the sound card: with the card as the driver,
++# PipeWire 1.6.12 sent the headset nothing but silence.
+ monitor.alsa.rules = [
+   {
+     matches = [
+       { node.name = "~alsa_output\\..*Voice_Call.*__Bluetooth__sink" }
+     ]
+     actions = {
+-      update-props = { media.class = "Audio/Sink/Internal", node.description = "Call, sent" }
++      update-props = { media.class = "Audio/Sink/Internal", node.description = "Call, sent", priority.driver = 1 }
+     }
+   }
+   {
+@@ -16,7 +18,7 @@ monitor.alsa.rules = [
+       { node.name = "~alsa_input\\..*Voice_Call.*__Bluetooth__source" }
+     ]
+     actions = {
+-      update-props = { media.class = "Audio/Source/Internal", node.description = "Call, received" }
++      update-props = { media.class = "Audio/Source/Internal", node.description = "Call, received", priority.driver = 1 }
+     }
+   }
+ ]
+-- 
+2.98.0
+

@@ -2,7 +2,7 @@
 
 An unofficial port of [Denial Mobile](https://denialwm.org/) (Arch Linux ARM with the Denial shell) to the Fairphone 5 (`fp5`, QCM6490). It runs on the [Perpetua kernel](https://github.com/denialwm/linux-perpetua) with a set of patches, plus a device folder for [phonewave](https://github.com/denialwm/phonewave) and a few files on the phone.
 
-> **Experimental.** See [Known problems](#known-problems). **Calls have only been tried with a voicemail service, and emergency calls never: do not rely on this phone for them.** There is no one-step installer. You need an unlocked bootloader, a way back to a working system, and to be comfortable with `fastboot`. Installing erases your data. This is not made or supported by the Denial project or by Fairphone.
+> **Experimental.** See [Known problems](#known-problems). **Emergency calls have never been tried: do not rely on this phone for them.** There is no one-step installer. You need an unlocked bootloader, a way back to a working system, and to be comfortable with `fastboot`. Installing erases your data. This is not made or supported by the Denial project or by Fairphone.
 
 Everything below was seen on one phone, coming from the stock release `FP5.VT34.C.120.20261029` (Android 15), on kernel 7.4.0.
 
@@ -11,11 +11,12 @@ Everything below was seen on one phone, coming from the stock release `FP5.VT34.
 | Feature | Status | Notes |
 | --- | --- | --- |
 | Display, touch, GPU | Works | 24 starts in a row without a display error |
-| Wi-Fi, Bluetooth | Works | Bluetooth tried with headphones |
+| Wi-Fi, Bluetooth | Works | Bluetooth tried with headphones, for music and calls |
 | Mobile data (4G) | Partly tested | Registers and the data session comes up; traffic was not measured |
 | SMS | Works | Sent to the phone's own number and received |
 | VoLTE | Works | Registers by itself after a restart, with `phonewave-patches/0005`-`0008`. Tried with one carrier |
-| Calls | Partly tested | Outgoing, over VoLTE and over 3G, heard on the loudspeaker; mute and switching to the earpiece follow. Not tried: an incoming call, the earpiece by ear, whether the other side hears you |
+| Calls | Works | Incoming and outgoing. Outgoing over VoLTE and over 3G. Loudspeaker, mute and switching to the earpiece follow |
+| Calls on a Bluetooth headset | Works | Speech both ways, confirmed in a real call with one headset. A headset that connects or goes during a call is followed. Needs `kernel-patches/0049` and `0050` and the patched `callaudio`. Delay and echo were not measured |
 | Speakers, microphones | Works | |
 | Cameras (main, ultrawide, front) | Works | Photos. Colours need a calibration that is not included, see below. No optical stabilisation: it has no driver |
 | Fingerprint | Works | Enrol in Settings, unlock from the lock screen. The PIN is needed first after a restart |
@@ -33,6 +34,7 @@ Everything below was seen on one phone, coming from the stock release `FP5.VT34.
 
 - **A seek in the instant after a video changes resolution** can still fail that one video. The video chip itself goes on working.
 - **Denial's `dmail` package does not have the VoLTE patches yet.** While `dmail.service.d/50-fp5-volte.conf` is there, the phone runs the patched copy and updates of the package have no effect. Delete that file to go back.
+- **Denial's `callaudio` package does not know Bluetooth headsets yet.** The same holds for it and `callaudio.service.d/50-fp5-headset.conf`.
 - **HEVC recordings are coded at the padded height** (1088 lines for 1080).
 - **`HW configuration is not supported`** from the rear cameras in the kernel log at boot is harmless: the driver is waiting for the lens motor.
 - **Denial's packages do not know this phone yet.** The files under `files/` are laid beside them by hand. If a later package brings its own `focaltech-worker` or Fairphone 5 audio profile, `pacman` reports a file conflict: remove the ones from here first.
@@ -40,6 +42,8 @@ Everything below was seen on one phone, coming from the stock release `FP5.VT34.
 
 Found and fixed on the way:
 
+- **Calls ignored a Bluetooth headset.** The headset is on the processor's side and the DSP cannot reach it. The DSP now hands the received speech to the processor and mixes the headset's microphone into the sent speech (`0049`, `0050`, `phonewave-patches/0010`). Two traps: the DSP sends only silence while no microphone of the phone runs, so one stays on at -84 dB (`phonewave-patches/0012`), and PipeWire sent the headset only silence while the sound card's node drove the graph (`phonewave-patches/0011`).
+- **The amplifiers went to full volume after a call.** The driver lost their volume when the profile changed while they were off (`0051`).
 - **The phone overheated after a video** (processor at 87 °C). Seeking, replaying or closing a video halfway crashed the video chip's firmware, and Android's video service then looped on four cores (`0034`-`0036`). `0029` fixes a kernel fault that the same error led to.
 - **The memory ran at full speed all the time.** The crypto engine has no driver in this kernel, and while it was missing no bus dropped its boot-time request. A second unused crypto block kept the main crystal on in sleep (`0037`, `0038`).
 - **VoLTE never registered.** The modem starts with its VoLTE switch off and without a profile for the `ims` APN, and reads both only as the radio turns on. Android sets them up; now `dmail` does (`phonewave-patches/0005`-`0008`).
@@ -53,8 +57,8 @@ Found and fixed on the way:
 
 | Path | Contents |
 | --- | --- |
-| `kernel-patches/` | 48 patches for linux-perpetua, branch `perpetua/v7.4` at `0b5702555`. Apply in order: sound (`0001`-`0003`), boot and device (`0004`-`0006`), display (`0007`-`0012`), cameras (`0013`-`0023`), fingerprint (`0024`-`0028`), video (`0029`-`0036`), power (`0037`-`0038`), waking from sleep (`0039`-`0043`), NFC (`0044`-`0048`) |
-| `phonewave-patches/` | 8 patches for phonewave `main` at `193ee39`: audio profile, camera sensors, fingerprint, device folder with the boot image's build script (`0001`-`0004`), VoLTE (`0005`-`0008`) |
+| `kernel-patches/` | 51 patches for linux-perpetua, branch `perpetua/v7.4` at `0b5702555`. Apply in order: sound (`0001`-`0003`), boot and device (`0004`-`0006`), display (`0007`-`0012`), cameras (`0013`-`0023`), fingerprint (`0024`-`0028`), video (`0029`-`0036`), power (`0037`-`0038`), waking from sleep (`0039`-`0043`), NFC (`0044`-`0048`), calls on a Bluetooth headset (`0049`-`0050`), amplifier volume (`0051`) |
+| `phonewave-patches/` | 13 patches for phonewave `main` at `193ee39`: audio profile, camera sensors, fingerprint, device folder with the boot image's build script (`0001`-`0004`), VoLTE (`0005`-`0008`), call audio (`0009`-`0013`) |
 | `files/` | What goes on the installed system until Denial's packages have it |
 | `tools/kernel-release.sh` | Builds the kernel and lays it out for the boot image script |
 
@@ -98,6 +102,8 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
 ```
 
 Put `target/aarch64-unknown-linux-gnu/release/dmail` on the phone as `/usr/local/lib/dmail-fp5/dmail`. Without it, leave `files/etc/systemd/system/dmail.service.d` out: the modem service would not start.
+
+Calls on a Bluetooth headset need `callaudio` built the same way in `services/audio/callaudio`, with the arm64 headers and libraries of alsa-lib and PipeWire. Put it on the phone as `/usr/local/lib/callaudio-fp5/callaudio`. Without it, leave `files/etc/systemd/user/callaudio.service.d` out: the call audio service would not start.
 
 ## Installing
 

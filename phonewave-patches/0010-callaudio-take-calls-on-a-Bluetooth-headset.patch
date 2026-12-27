@@ -1,0 +1,966 @@
+From f90a69cbd7b364583b9d1161b24abb299eafd46c Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:08:46 +0100
+Subject: [PATCH 10/13] callaudio: take calls on a Bluetooth headset
+
+A Qualcomm phone whose Bluetooth audio goes over HCI has no way for the DSP
+to reach a headset: calls stayed on the earpiece. A Voice Call verb may now
+have a "Bluetooth" device whose PCMs carry the call's speech, and callaudio
+joins them to the headset's hands-free nodes for as long as one is connected.
+
+On the Fairphone 5 the PCMs are MultiMedia4 (received) and MultiMedia2
+(sent), on the voice record and playback ports of kernel 22.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wireplumber.conf.d/54-call-bluetooth.conf |  22 ++
+ services/audio/callaudio/README.md            |  12 +-
+ services/audio/callaudio/src/headset.rs       | 297 ++++++++++++++++++
+ services/audio/callaudio/src/main.rs          |  34 +-
+ services/audio/callaudio/src/native.c         | 134 ++++++--
+ services/audio/callaudio/src/native.rs        |  32 ++
+ services/audio/callaudio/src/service.rs       |  96 +++++-
+ .../qcm6490/Fairphone-5/VoiceCall.conf        |  43 +++
+ 8 files changed, 627 insertions(+), 43 deletions(-)
+ create mode 100644 image/rootfs/usr/share/wireplumber/wireplumber.conf.d/54-call-bluetooth.conf
+ create mode 100644 services/audio/callaudio/src/headset.rs
+
+diff --git a/image/rootfs/usr/share/wireplumber/wireplumber.conf.d/54-call-bluetooth.conf b/image/rootfs/usr/share/wireplumber/wireplumber.conf.d/54-call-bluetooth.conf
+new file mode 100644
+index 0000000..db074cd
+--- /dev/null
++++ b/image/rootfs/usr/share/wireplumber/wireplumber.conf.d/54-call-bluetooth.conf
+@@ -0,0 +1,22 @@
++# The Voice Call verb's Bluetooth device: its sink is what the other side of a
++# call hears, its source what the other side says. Only callaudio may use
++# them: as ordinary devices they could become the default, and a notification
++# would play into the call.
++monitor.alsa.rules = [
++  {
++    matches = [
++      { node.name = "~alsa_output\\..*Voice_Call.*__Bluetooth__sink" }
++    ]
++    actions = {
++      update-props = { media.class = "Audio/Sink/Internal", node.description = "Call, sent" }
++    }
++  }
++  {
++    matches = [
++      { node.name = "~alsa_input\\..*Voice_Call.*__Bluetooth__source" }
++    ]
++    actions = {
++      update-props = { media.class = "Audio/Source/Internal", node.description = "Call, received" }
++    }
++  }
++]
+diff --git a/services/audio/callaudio/README.md b/services/audio/callaudio/README.md
+index 0ecefe5..a91d7ce 100644
+--- a/services/audio/callaudio/README.md
++++ b/services/audio/callaudio/README.md
+@@ -32,6 +32,16 @@ it, never reads it, and closes it when the call leaves the device. Only the
+ `Speaker` device's is used. On the Pixel 6 it brings the speaker
+ amplifiers' feedback to the echo canceller.
+ 
++The verb may have a `Bluetooth` device, for a headset the DSP cannot reach
++(SCO over HCI). Its PCMs carry the call: the capture one what the other side
++says, the playback one what it hears. While a connected Bluetooth device has a
++`headset-head-unit` profile and the loudspeaker is not asked for, callaudio
++puts the headset on that profile and the card on that device, and joins the
++two with `pw-loopback`. It looks every 2 seconds during a call, so a headset
++can come and go: without one the call is on the earpiece. Afterwards the
++headset gets its profile back. `Muted` stops the headset's microphone, and
++`Volume`, once set, is the headset's.
++
+ ## Build and install
+ 
+ Requires Rust 1.88+, libpipewire 0.3 and alsa-lib development files.
+@@ -61,7 +71,7 @@ Session bus, name `org.callaudio`, object `/org/callaudio`, interface
+ | `Volume` | `u`, read-write | 0 to `VolumeMax`, highest is loudest; kept between calls |
+ | `VolumeMax` | `u` | |
+ | `Muted` | `b`, read-write | the other side hears nothing; only during a call, and each call starts unmuted |
+-| `Speaker` | `b`, read-write | the call plays on the loudspeaker: the best `Voice Call` profile with the UCM device `Speaker`, else the verb's best (the earpiece); only during a call, and each call starts on the earpiece; `NotSupported` on a card with no such profile |
++| `Speaker` | `b`, read-write | the call plays on the loudspeaker: the best `Voice Call` profile with the UCM device `Speaker`, else the verb's best (a Bluetooth headset, or the earpiece); only during a call, and no call starts on it; `NotSupported` on a card with no such profile |
+ 
+ ```sh
+ busctl --user set-property org.callaudio /org/callaudio org.callaudio.CallAudio1 Muted b true
+diff --git a/services/audio/callaudio/src/headset.rs b/services/audio/callaudio/src/headset.rs
+new file mode 100644
+index 0000000..0dea448
+--- /dev/null
++++ b/services/audio/callaudio/src/headset.rs
+@@ -0,0 +1,297 @@
++//! A Bluetooth headset in a call. It is on the CPU's side, so the verb's
++//! `Bluetooth` device has PCMs that carry the call's speech, and two
++//! `pw-loopback`s join them to the headset's hands-free nodes.
++
++use std::io;
++use std::process::{Child, Command, Stdio};
++use std::time::Duration;
++
++use crate::native::{self, Node};
++
++/// The headset's profile with a microphone, on its best codec.
++const HANDS_FREE: &str = "headset-head-unit";
++
++const ENODEV: i32 = 19;
++
++/// What the name of a headset's output starts with.
++const SPEAKER: &str = "bluez_output.";
++const MICROPHONE: &str = "bluez_input.";
++
++/// The nodes of a call on a headset.
++#[derive(Debug, PartialEq)]
++struct Ends {
++    /// What the other side says, and hears.
++    received: Node,
++    sent: Node,
++    /// The headset's.
++    microphone: Node,
++    speaker: Node,
++    /// WirePlumber's stand-in for the microphone, there on every profile;
++    /// not when its automatic change to the hands-free profile is off.
++    stand_in: Option<Node>,
++}
++
++/// `None` until all four are there: they come a moment after the profiles.
++/// `music` is the headset's speaker of its previous profile, which goes just
++/// as late and has the same name.
++fn ends(nodes: &[Node], device: &str, music: Option<u64>) -> Option<Ends> {
++    let call = |start: &str, end: &str| {
++        let end = format!("__{device}__{end}");
++        nodes
++            .iter()
++            .find(|n| n.name.starts_with(start) && n.name.ends_with(&end))
++            .cloned()
++    };
++    // The headset's own end in ".0" or such, the stand-in in the address.
++    let bluez = |start: &str, own: bool| {
++        nodes
++            .iter()
++            .find(|n| {
++                n.name.starts_with(start)
++                    && Some(n.serial) != music
++                    && own == n.name.rsplit('.').next().is_some_and(|end| end.len() < 4)
++            })
++            .cloned()
++    };
++    Some(Ends {
++        received: call("alsa_input.", "source")?,
++        sent: call("alsa_output.", "sink")?,
++        microphone: bluez(MICROPHONE, true)?,
++        speaker: bluez(SPEAKER, true)?,
++        stand_in: bluez(MICROPHONE, false),
++    })
++}
++
++/// A stream that only ever runs on `node`: speech must not come out of, or
++/// be taken from, another device when it goes.
++fn props(node: &Node) -> String {
++    format!(
++        "{{ target.object = \"{}\" node.dont-fallback = true node.dont-reconnect = true \
++         node.dont-move = true state.restore-props = false state.restore-target = false }}",
++        node.name
++    )
++}
++
++fn join(name: &str, from: &Node, to: &Node) -> io::Result<Stream> {
++    Command::new("pw-loopback")
++        .args(["--name", name, "--channels", "1", "--channel-map", "[ MONO ]"])
++        .args(["--latency", "20"])
++        .args(["--capture-props", &props(from)])
++        .args(["--playback-props", &props(to)])
++        .stdin(Stdio::null())
++        .stdout(Stdio::null())
++        .spawn()
++        .map(Stream)
++}
++
++/// Records `stand_in` and drops it. WirePlumber takes a headset off its
++/// hands-free profile 2 seconds after the last application stopped recording
++/// from it, and does not count a `pw-loopback`.
++fn keep_hands_free(stand_in: &Node) -> io::Result<Stream> {
++    Command::new("pw-record")
++        .args(["--target", &stand_in.name, "--properties", &props(stand_in)])
++        .args(["--rate", "16000", "--channels", "1", "--format", "s16", "-"])
++        .stdin(Stdio::null())
++        .stdout(Stdio::null())
++        .spawn()
++        .map(Stream)
++}
++
++/// A program that carries sound, stopped when dropped.
++struct Stream(Child);
++
++impl Stream {
++    fn runs(&mut self) -> bool {
++        matches!(self.0.try_wait(), Ok(None))
++    }
++}
++
++impl Drop for Stream {
++    fn drop(&mut self) {
++        let _ = self.0.kill();
++        let _ = self.0.wait();
++    }
++}
++
++fn set_volume(node: &Node, volume: f64) {
++    let status = Command::new("wpctl")
++        .args(["set-volume", &node.id.to_string(), &format!("{volume:.2}")])
++        .status();
++    if !status.as_ref().is_ok_and(|s| s.success()) {
++        eprintln!("cannot set {}'s volume: {status:?}", node.name);
++    }
++}
++
++/// The headset's part of `level` of 0 to `max`; the lowest is not silence.
++fn fraction(level: u32, max: u32) -> f64 {
++    f64::from(level + 1) / f64::from(max + 1)
++}
++
++/// A headset on its hands-free profile, put back on the one it had when
++/// dropped.
++pub struct HandsFree {
++    previous: Option<String>,
++    /// The output it had on that one.
++    music: Option<u64>,
++}
++
++impl HandsFree {
++    /// Puts the headset on its hands-free profile. Fails with `NotFound` or
++    /// `ENODEV` while none is connected that has one.
++    pub fn new() -> io::Result<Self> {
++        let music = native::nodes()?
++            .iter()
++            .find(|n| n.name.starts_with(SPEAKER))
++            .map(|n| n.serial);
++        let previous = native::set_bluetooth_profile(HANDS_FREE)?;
++        let changed = previous != HANDS_FREE;
++        Ok(HandsFree {
++            previous: changed.then_some(previous),
++            music: music.filter(|_| changed),
++        })
++    }
++
++    /// Whether the headset is still there; it stays hands-free.
++    pub fn connected(&self) -> bool {
++        native::set_bluetooth_profile(HANDS_FREE).is_ok()
++    }
++}
++
++impl Drop for HandsFree {
++    fn drop(&mut self) {
++        if let Some(previous) = &self.previous
++            && let Err(e) = native::set_bluetooth_profile(previous)
++            // Gone, and with it its profile.
++            && e.raw_os_error() != Some(ENODEV)
++        {
++            eprintln!("cannot put the headset back on \"{previous}\": {e}");
++        }
++    }
++}
++
++/// The call's speech running to and from the headset.
++pub struct Bridge {
++    ends: Ends,
++    received: Stream,
++    /// Not there while muted.
++    sent: Option<Stream>,
++    keep: Option<Stream>,
++}
++
++impl Bridge {
++    /// `device` is the UCM device whose PCMs carry the call.
++    pub fn new(headset: &HandsFree, device: &str, muted: bool) -> io::Result<Self> {
++        let mut tries = 30;
++        let ends = loop {
++            if let Some(ends) = ends(&native::nodes()?, device, headset.music) {
++                break ends;
++            }
++            tries -= 1;
++            if tries == 0 {
++                return Err(io::Error::from(io::ErrorKind::NotFound));
++            }
++            std::thread::sleep(Duration::from_millis(100));
++        };
++        // A new sink starts at 40 %.
++        set_volume(&ends.received, 1.0);
++        set_volume(&ends.sent, 1.0);
++        let keep = ends.stand_in.as_ref().map(keep_hands_free).transpose()?;
++        let received = join("callaudio-received", &ends.received, &ends.speaker)?;
++        let mut bridge = Bridge {
++            ends,
++            received,
++            sent: None,
++            keep,
++        };
++        bridge.mute(muted)?;
++        Ok(bridge)
++    }
++
++    pub fn mute(&mut self, muted: bool) -> io::Result<()> {
++        self.sent = if muted {
++            None
++        } else {
++            Some(join(
++                "callaudio-sent",
++                &self.ends.microphone,
++                &self.ends.sent,
++            )?)
++        };
++        Ok(())
++    }
++
++    pub fn volume(&self, level: u32, max: u32) {
++        set_volume(&self.ends.speaker, fraction(level, max));
++    }
++
++    pub fn runs(&mut self) -> bool {
++        self.received.runs()
++            && self.sent.as_mut().is_none_or(Stream::runs)
++            && self.keep.as_mut().is_none_or(Stream::runs)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn nodes(names: &[&str]) -> Vec<Node> {
++        (1..)
++            .zip(names)
++            .map(|(id, name)| Node {
++                id,
++                serial: u64::from(id) + 100,
++                name: name.to_string(),
++            })
++            .collect()
++    }
++
++    const ALL: [&str; 7] = [
++        "alsa_output.platform-sound.HiFi__Speaker__sink",
++        "alsa_input.platform-sound.HiFi__Mic1__source",
++        "alsa_output.platform-sound.Voice_Call__Bluetooth__sink",
++        "alsa_input.platform-sound.Voice_Call__Bluetooth__source",
++        "bluez_input.00:00:00:00:00:00.0",
++        "bluez_output.00_00_00_00_00_00.1",
++        "bluez_input.00:00:00:00:00:00",
++    ];
++
++    #[test]
++    fn finds_the_ends_of_the_call() {
++        let ends = ends(&nodes(&ALL), "Bluetooth", None).unwrap();
++        assert_eq!(
++            [
++                ends.sent.id,
++                ends.received.id,
++                ends.microphone.id,
++                ends.speaker.id
++            ],
++            [3, 4, 5, 6]
++        );
++        assert_eq!(ends.stand_in.unwrap().id, 7);
++    }
++
++    #[test]
++    fn waits_for_every_end() {
++        for missing in 2..6 {
++            let mut names = ALL.to_vec();
++            names.remove(missing);
++            assert_eq!(ends(&nodes(&names), "Bluetooth", None), None);
++        }
++    }
++
++    #[test]
++    fn leaves_the_music_output() {
++        let mut names = ALL.to_vec();
++        assert_eq!(ends(&nodes(&names), "Bluetooth", Some(106)), None);
++        names.push("bluez_output.00_00_00_00_00_00.1");
++        let ends = ends(&nodes(&names), "Bluetooth", Some(106)).unwrap();
++        assert_eq!(ends.speaker.id, 8);
++    }
++
++    #[test]
++    fn the_lowest_volume_is_not_silence() {
++        assert_eq!(fraction(7, 7), 1.0);
++        assert_eq!(fraction(0, 7), 0.125);
++    }
++}
+diff --git a/services/audio/callaudio/src/main.rs b/services/audio/callaudio/src/main.rs
+index 9dbb81f..cda41b7 100644
+--- a/services/audio/callaudio/src/main.rs
++++ b/services/audio/callaudio/src/main.rs
+@@ -3,10 +3,12 @@
+ //! come from dmail (`org.dmail.Voice1.Calls`, system bus); the card's
+ //! profile is PipeWire's, so callaudio runs in the user's session.
+ 
++mod headset;
+ mod native;
+ mod service;
+ 
+ use std::process::ExitCode;
++use std::time::Duration;
+ 
+ use async_signal::{Signal, Signals};
+ use futures_lite::{StreamExt, future};
+@@ -51,8 +53,12 @@ async fn follow(audio: &InterfaceRef<CallAudio>, call: bool) {
+     }
+ }
+ 
++/// How often a call looks for a headset that came or went.
++const LOOK: Duration = Duration::from_secs(2);
++
+ enum Event {
+     Changed,
++    Look,
+     Stop,
+ }
+ 
+@@ -81,8 +87,9 @@ async fn run(card: native::Card) -> zbus::Result<()> {
+         .await?;
+     let mut signals = Signals::new([Signal::Term, Signal::Int])?;
+ 
++    follow(&audio, needs_audio(&calls(&properties).await)).await;
+     loop {
+-        follow(&audio, needs_audio(&calls(&properties).await)).await;
++        let active = audio.get().await.active();
+         let event = future::or(
+             async {
+                 match changes.next().await {
+@@ -97,15 +104,28 @@ async fn run(card: native::Card) -> zbus::Result<()> {
+                         None => Event::Stop,
+                     }
+                 },
+-                async {
+-                    signals.next().await;
+-                    Event::Stop
+-                },
++                future::or(
++                    async {
++                        signals.next().await;
++                        Event::Stop
++                    },
++                    async {
++                        if !active {
++                            future::pending::<()>().await;
++                        }
++                        async_io::Timer::after(LOOK).await;
++                        Event::Look
++                    },
++                ),
+             ),
+         )
+         .await;
+-        if let Event::Stop = event {
+-            break;
++        match event {
++            Event::Changed => {
++                follow(&audio, needs_audio(&calls(&properties).await)).await;
++            }
++            Event::Look => audio.get_mut().await.look(),
++            Event::Stop => break,
+         }
+     }
+     follow(&audio, false).await;
+diff --git a/services/audio/callaudio/src/native.c b/services/audio/callaudio/src/native.c
+index d639a3c..84efb81 100644
+--- a/services/audio/callaudio/src/native.c
++++ b/services/audio/callaudio/src/native.c
+@@ -328,6 +328,9 @@ int callaudio_ctl_set(int card, const char *id, long value)
+ 
+ #define MAX_DEVICES 8
+ 
++/* In place of an ALSA card's number */
++#define BLUETOOTH -1
++
+ struct pw_profile;
+ 
+ struct pw_card {
+@@ -339,12 +342,14 @@ struct pw_card {
+ 
+ struct pw_profile {
+ 	struct pw_main_loop *loop;
++	struct pw_context *context;
+ 	struct pw_core *core;
+ 	struct pw_registry *registry;
+ 	struct spa_hook core_listener, registry_listener;
+ 	struct pw_card devices[MAX_DEVICES];
+ 	unsigned int count;
+ 	char card[16];
++	bool bluetooth;
+ 	const char *want;
+ 	/* While set, only a profile of the verb with this device among its own */
+ 	const char *device;
+@@ -360,8 +365,10 @@ static void device_info(void *data, const struct pw_device_info *info)
+ {
+ 	struct pw_card *device = data;
+ 	const char *card = info->props ? spa_dict_lookup(info->props, "api.alsa.card") : NULL;
++	const char *api = info->props ? spa_dict_lookup(info->props, "device.api") : NULL;
+ 
+-	if (card && !strcmp(card, device->state->card))
++	if (device->state->bluetooth ? api && !strcmp(api, "bluez5") :
++	    card && !strcmp(card, device->state->card))
+ 		device->chosen = true;
+ }
+ 
+@@ -488,46 +495,74 @@ static int roundtrip(struct pw_profile *state)
+ 	return state->error;
+ }
+ 
++static void session_close(struct pw_profile *state)
++{
++	if (state->registry) {
++		spa_hook_remove(&state->registry_listener);
++		pw_proxy_destroy((struct pw_proxy *)state->registry);
++	}
++	if (state->core) {
++		spa_hook_remove(&state->core_listener);
++		pw_core_disconnect(state->core);
++	}
++	if (state->context)
++		pw_context_destroy(state->context);
++	pw_main_loop_destroy(state->loop);
++}
++
++/* Connects and listens for globals; the registry's events get `state`. */
++static int session_open(struct pw_profile *state, const struct pw_registry_events *events)
++{
++	int ret;
++
++	pw_init(NULL, NULL);
++	state->loop = pw_main_loop_new(NULL);
++	if (!state->loop)
++		return -errno;
++	state->context = pw_context_new(pw_main_loop_get_loop(state->loop), NULL, 0);
++	if (state->context)
++		state->core = pw_context_connect(state->context, NULL, 0);
++	if (!state->core) {
++		ret = -errno;
++		session_close(state);
++		return ret;
++	}
++	pw_core_add_listener(state->core, &state->core_listener, &core_events, state);
++	state->registry = pw_core_get_registry(state->core, PW_VERSION_REGISTRY, 0);
++	if (!state->registry) {
++		ret = -errno;
++		session_close(state);
++		return ret;
++	}
++	pw_registry_add_listener(state->registry, &state->registry_listener, events, state);
++	return 0;
++}
++
+ /*
+  * Sets the profile named `want` on the PipeWire device of ALSA card `card`,
+  * without WirePlumber storing it as the card's choice; with `device`, the
+- * best of `want`'s profiles that has that UCM device. `previous` gets the
+- * profile the card had.
++ * best of `want`'s profiles that has that UCM device. Card BLUETOOTH is the
++ * connected Bluetooth device. `previous` gets the profile the card had.
+  */
+ int callaudio_pw_profile(int card, const char *want, const char *device, char *previous,
+ 			 size_t previous_len)
+ {
+ 	struct pw_profile state = {
+ 		.want = want, .device = device, .want_index = -1, .current_index = -1,
++		.bluetooth = card == BLUETOOTH,
+ 	};
+-	struct pw_context *context;
+ 	struct pw_card *chosen = NULL;
+ 	int ret;
+ 
+-	pw_init(NULL, NULL);
+ 	snprintf(state.card, sizeof(state.card), "%d", card);
+-	state.loop = pw_main_loop_new(NULL);
+-	if (!state.loop)
+-		return -errno;
+-	context = pw_context_new(pw_main_loop_get_loop(state.loop), NULL, 0);
+-	if (!context) {
+-		ret = -errno;
+-		goto loop;
+-	}
+-	state.core = pw_context_connect(context, NULL, 0);
+-	if (!state.core) {
+-		ret = -errno;
+-		goto context;
+-	}
+-	pw_core_add_listener(state.core, &state.core_listener, &core_events, &state);
+-	state.registry = pw_core_get_registry(state.core, PW_VERSION_REGISTRY, 0);
+-	pw_registry_add_listener(state.registry, &state.registry_listener, &registry_events,
+-				 &state);
++	ret = session_open(&state, &registry_events);
++	if (ret)
++		return ret;
+ 	/* Globals, then each device's info. */
+ 	ret = roundtrip(&state);
+ 	if (!ret)
+ 		ret = roundtrip(&state);
+-	for (unsigned int i = 0; !ret && i < state.count; i++)
++	for (unsigned int i = 0; !ret && !chosen && i < state.count; i++)
+ 		if (state.devices[i].chosen)
+ 			chosen = &state.devices[i];
+ 	if (!ret && !chosen)
+@@ -557,13 +592,50 @@ int callaudio_pw_profile(int card, const char *want, const char *device, char *p
+ 		spa_hook_remove(&state.devices[i].listener);
+ 		pw_proxy_destroy((struct pw_proxy *)state.devices[i].proxy);
+ 	}
+-	spa_hook_remove(&state.registry_listener);
+-	pw_proxy_destroy((struct pw_proxy *)state.registry);
+-	spa_hook_remove(&state.core_listener);
+-	pw_core_disconnect(state.core);
+-context:
+-	pw_context_destroy(context);
+-loop:
+-	pw_main_loop_destroy(state.loop);
++	session_close(&state);
++	return ret;
++}
++
++struct node_list {
++	struct pw_profile state;
++	char *out;
++	size_t len, used;
++};
++
++static void node_global(void *data, uint32_t id, uint32_t permissions, const char *type,
++			uint32_t version, const struct spa_dict *props)
++{
++	struct node_list *list = data;
++	const char *name = props ? spa_dict_lookup(props, PW_KEY_NODE_NAME) : NULL;
++	const char *serial = props ? spa_dict_lookup(props, PW_KEY_OBJECT_SERIAL) : NULL;
++	int n;
++
++	if (strcmp(type, PW_TYPE_INTERFACE_Node) || !name || !serial)
++		return;
++	n = snprintf(list->out + list->used, list->len - list->used, "%u %s %s\n", id, serial,
++		     name);
++	if (n < 0 || (size_t)n >= list->len - list->used)
++		list->out[list->used] = '\0';	/* the list ends at the last that fits */
++	else
++		list->used += n;
++}
++
++static const struct pw_registry_events node_events = {
++	PW_VERSION_REGISTRY_EVENTS,
++	.global = node_global,
++};
++
++/* PipeWire's nodes, a line each: id, serial and name. */
++int callaudio_pw_nodes(char *out, size_t len)
++{
++	struct node_list list = { .out = out, .len = len };
++	int ret;
++
++	copy(out, len, NULL);
++	ret = session_open(&list.state, &node_events);
++	if (ret)
++		return ret;
++	ret = roundtrip(&list.state);
++	session_close(&list.state);
+ 	return ret;
+ }
+diff --git a/services/audio/callaudio/src/native.rs b/services/audio/callaudio/src/native.rs
+index a21d206..d43f9c5 100644
+--- a/services/audio/callaudio/src/native.rs
++++ b/services/audio/callaudio/src/native.rs
+@@ -42,6 +42,7 @@ unsafe extern "C" {
+         previous: *mut c_char,
+         previous_len: usize,
+     ) -> c_int;
++    fn callaudio_pw_nodes(out: *mut c_char, len: usize) -> c_int;
+ }
+ 
+ fn check(ret: c_int) -> io::Result<()> {
+@@ -200,6 +201,37 @@ pub fn set_profile_with(card: i32, verb: &str, device: &str) -> io::Result<Strin
+     pw_profile(card, verb, Some(device))
+ }
+ 
++/// As [`set_profile`], on the connected Bluetooth device.
++pub fn set_bluetooth_profile(profile: &str) -> io::Result<String> {
++    const BLUETOOTH: i32 = -1;
++    pw_profile(BLUETOOTH, profile, None)
++}
++
++/// One of PipeWire's nodes.
++#[derive(Clone, Debug, PartialEq)]
++pub struct Node {
++    pub id: u32,
++    /// Never used again, unlike the id.
++    pub serial: u64,
++    pub name: String,
++}
++
++pub fn nodes() -> io::Result<Vec<Node>> {
++    let mut out = vec![0u8; 16384];
++    check(unsafe { callaudio_pw_nodes(out.as_mut_ptr().cast(), out.len()) })?;
++    Ok(text(&out)
++        .lines()
++        .filter_map(|line| {
++            let mut fields = line.splitn(3, ' ');
++            Some(Node {
++                id: fields.next()?.parse().ok()?,
++                serial: fields.next()?.parse().ok()?,
++                name: fields.next()?.into(),
++            })
++        })
++        .collect())
++}
++
+ fn pw_profile(card: i32, profile: &str, device: Option<&str>) -> io::Result<String> {
+     let profile = c(profile)?;
+     let device = device.map(c).transpose()?;
+diff --git a/services/audio/callaudio/src/service.rs b/services/audio/callaudio/src/service.rs
+index 28d2eda..dfec570 100644
+--- a/services/audio/callaudio/src/service.rs
++++ b/services/audio/callaudio/src/service.rs
+@@ -2,6 +2,7 @@
+ 
+ use zbus::fdo;
+ 
++use crate::headset::{Bridge, HandsFree};
+ use crate::native::{self, Card};
+ 
+ /// The UCM verb a card plays calls with.
+@@ -10,6 +11,9 @@ pub const VERB: &str = "Voice Call";
+ /// The UCM device of the loudspeaker, by the UCM's naming rules.
+ const SPEAKER: &str = "Speaker";
+ 
++/// The UCM device whose PCMs carry the call, for a Bluetooth headset.
++const BLUETOOTH: &str = "Bluetooth";
++
+ /// A device's capture PCM that must run, unread, while the call is on it.
+ const HOLD: &str = "HoldCapturePCM";
+ 
+@@ -33,6 +37,12 @@ pub struct CallAudio {
+     hold: Option<native::Hold>,
+     /// The verb's `CallPCM`, while call audio runs.
+     call: Option<native::CallHold>,
++    /// The headset, while the call is on it, and the speech to and from it.
++    /// The speech stops before the headset changes its profile.
++    bridge: Option<Bridge>,
++    headset: Option<HandsFree>,
++    /// The verb can take a headset; not asked again in a call that failed.
++    takes_headset: bool,
+ }
+ 
+ impl CallAudio {
+@@ -43,6 +53,9 @@ impl CallAudio {
+             speaker: false,
+             hold: None,
+             call: None,
++            bridge: None,
++            headset: None,
++            takes_headset: false,
+         }
+     }
+ 
+@@ -61,6 +74,10 @@ impl CallAudio {
+                     );
+                     self.previous = Some(previous);
+                     self.call = self.hold_call();
++                    self.takes_headset =
++                        native::device_value(self.card.index, VERB, BLUETOOTH, "CapturePCM")
++                            .is_ok_and(|pcm| !pcm.is_empty());
++                    self.look();
+                     true
+                 }
+                 Err(e) => {
+@@ -71,6 +88,7 @@ impl CallAudio {
+             (false, Some(previous)) => {
+                 // The next call starts on the earpiece.
+                 self.speaker = false;
++                self.leave_headset();
+                 self.hold = None;
+                 self.call = None;
+                 // The next recording starts with the microphone on.
+@@ -96,6 +114,60 @@ impl CallAudio {
+         }
+     }
+ 
++    fn leave_headset(&mut self) {
++        self.bridge = None;
++        self.headset = None;
++    }
++
++    fn is_muted(&self) -> bool {
++        native::get(self.card.index, &self.card.mute).is_ok_and(|control| control.value == 0)
++    }
++
++    /// Moves the call to a headset that connected, and off one that went.
++    /// The loudspeaker stays when it was asked for.
++    pub fn look(&mut self) {
++        if !self.active() || self.speaker || !self.takes_headset {
++            return;
++        }
++        if let Some(headset) = &self.headset {
++            if !headset.connected() {
++                eprintln!("the headset went, call audio on the earpiece");
++                self.leave_headset();
++                if let Err(e) = native::set_profile(self.card.index, VERB) {
++                    eprintln!("cannot switch to the earpiece: {e}");
++                }
++            } else if !self.bridge.as_mut().is_some_and(Bridge::runs) {
++                self.bridge = self.start_bridge();
++            }
++            return;
++        }
++        // None connected, or one without a microphone.
++        let Ok(headset) = HandsFree::new() else {
++            return;
++        };
++        if let Err(e) = native::set_profile_with(self.card.index, VERB, BLUETOOTH) {
++            eprintln!("cannot move the call to the headset: {e}");
++            self.takes_headset = false;
++            return;
++        }
++        self.headset = Some(headset);
++        self.bridge = self.start_bridge();
++    }
++
++    fn start_bridge(&self) -> Option<Bridge> {
++        let headset = self.headset.as_ref()?;
++        match Bridge::new(headset, BLUETOOTH, self.is_muted()) {
++            Ok(bridge) => {
++                eprintln!("call audio on the headset");
++                Some(bridge)
++            }
++            Err(e) => {
++                eprintln!("cannot join the call and the headset: {e}");
++                None
++            }
++        }
++    }
++
+     /// Prepares the verb's `CallPCM`, if it names one. The kernel starts the
+     /// call once it is prepared and routed; the profile's routes may come a
+     /// moment after the switch, so it is tried a few times.
+@@ -187,7 +259,12 @@ impl CallAudio {
+             )));
+         }
+         native::set(self.card.index, &self.card.volume, value)
+-            .map_err(|e| fdo::Error::IOError(e.to_string()))
++            .map_err(|e| fdo::Error::IOError(e.to_string()))?;
++        // The control is past the point where the headset's speech is taken.
++        if let Some(bridge) = &self.bridge {
++            bridge.volume(level, (control.max - control.min) as u32);
++        }
++        Ok(())
+     }
+ 
+     #[zbus(property)]
+@@ -212,11 +289,18 @@ impl CallAudio {
+         }
+         self.control(&self.card.mute)?;
+         native::set(self.card.index, &self.card.mute, i64::from(!muted))
+-            .map_err(|e| fdo::Error::IOError(e.to_string()))
++            .map_err(|e| fdo::Error::IOError(e.to_string()))?;
++        if let Some(bridge) = &mut self.bridge {
++            bridge
++                .mute(muted)
++                .map_err(|e| fdo::Error::IOError(e.to_string()))?;
++        }
++        Ok(())
+     }
+ 
+-    /// The call plays on the loudspeaker, else the earpiece (the verb's
+-    /// best-ranked profile). Each call starts on the earpiece.
++    /// The call plays on the loudspeaker, else on a connected Bluetooth
++    /// headset, else the earpiece (the verb's best-ranked profile). No call
++    /// starts on the loudspeaker.
+     #[zbus(property)]
+     fn speaker(&self) -> bool {
+         self.active() && self.speaker
+@@ -230,6 +314,9 @@ impl CallAudio {
+         if speaker == self.speaker {
+             return Ok(());
+         }
++        if speaker {
++            self.leave_headset();
++        }
+         let result = if speaker {
+             native::set_profile_with(self.card.index, VERB, SPEAKER)
+         } else {
+@@ -243,6 +330,7 @@ impl CallAudio {
+                 );
+                 self.speaker = speaker;
+                 self.hold = if speaker { self.hold_speaker() } else { None };
++                self.look();
+                 Ok(())
+             }
+             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+diff --git a/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf b/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf
+index 37af91e..6949014 100644
+--- a/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf
++++ b/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf
+@@ -15,6 +15,11 @@ SectionVerb {
+ 		cset "name='MultiMedia3 Mixer TX_CODEC_DMA_TX_3' 1"
+ 		cset "name='QUIN_MI2S_RX Voice Mixer VoiceMMode1' 1"
+ 		cset "name='VoiceMMode1 Capture Mixer TX_CODEC_DMA_TX_3' 1"
++		# The Bluetooth device's PCMs. Here, not in the device: the audio
++		# server tries them with only the verb on, and without a route
++		# they do not open.
++		cset "name='MultiMedia4 Mixer VOICE_RECORD_RX' 1"
++		cset "name='VOICE_PLAYBACK_TX Audio Mixer MultiMedia2' 1"
+ 		cset "name='TX DEC0 MUX' SWR_MIC"
+ 		cset "name='TX_AIF1_CAP Mixer DEC0' 1"
+ 		cset "name='TX_DEC0 Volume' 84"
+@@ -47,6 +52,7 @@ SectionDevice."Earpiece" {
+ 
+ 	ConflictingDevice [
+ 		"Speaker"
++		"Bluetooth"
+ 	]
+ 
+ 	EnableSequence [
+@@ -82,6 +88,7 @@ SectionDevice."Speaker" {
+ 
+ 	ConflictingDevice [
+ 		"Earpiece"
++		"Bluetooth"
+ 	]
+ 
+ 	EnableSequence [
+@@ -113,3 +120,39 @@ SectionDevice."Speaker" {
+ 		PlaybackVolume "name='VoiceMMode1 Playback Volume'"
+ 	}
+ }
++
++# A Bluetooth headset is on the CPU's side (SCO over HCI), out of the DSP's
++# reach. The DSP copies the received speech to a port the CPU records from,
++# and mixes what the CPU plays into the sent speech: this device's PCMs are
++# the call, and callaudio joins them to the headset. A PCM of the DSP runs one
++# way only, so they are two. The phone's own mic and amplifiers are silent.
++SectionDevice."Bluetooth" {
++	Comment "Bluetooth headset"
++
++	ConflictingDevice [
++		"Earpiece"
++		"Speaker"
++	]
++
++	EnableSequence [
++		cset "name='TX SMIC MUX0' ZERO"
++		cset "name='Amplifier L PCM Playback Volume' 0"
++		cset "name='Amplifier R PCM Playback Volume' 0"
++		cset "name='VoiceMMode1 RX Record Switch' 1"
++		cset "name='VoiceMMode1 TX Playback Switch' 1"
++	]
++
++	DisableSequence [
++		cset "name='VoiceMMode1 TX Playback Switch' 0"
++		cset "name='VoiceMMode1 RX Record Switch' 0"
++	]
++
++	Value {
++		PlaybackPriority 50
++		PlaybackPCM "hw:${CardId},1"
++		PlaybackChannels 1
++		CapturePriority 50
++		CapturePCM "hw:${CardId},4"
++		CaptureChannels 1
++	}
++}
+-- 
+2.98.0
+

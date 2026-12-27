@@ -1,0 +1,28 @@
+From c4a92ec45eec1bb27c4815870c7f7dd0c839858a Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:27:13 +0100
+Subject: [PATCH 13/13] ucm: Fairphone 5: drop a comment that no longer holds
+
+The calls have been tried on the phone.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf   | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf b/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf
+index fac46dd..152277d 100644
+--- a/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf
++++ b/services/audio/ucm/ucm2/Qualcomm/qcm6490/Fairphone-5/VoiceCall.conf
+@@ -6,7 +6,6 @@
+ # The received side is muted while the amplifiers change.
+ # Each output comes with the mic stock uses for it: earpiece with AMIC1,
+ # loudspeaker with AMIC4.
+-# Not tested on a phone yet: levels are the Moto G42's.
+ 
+ SectionVerb {
+ 	EnableSequence [
+-- 
+2.98.0
+
