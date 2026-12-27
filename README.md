@@ -24,9 +24,10 @@ Everything below was seen on one phone, coming from the stock release `FP5.VT34.
 | Android apps | Works | Through Droidloom |
 | Sensors | Found | Accelerometer, gyroscope, magnetometer, light, proximity. Rotation and proximity not checked in use |
 | Vibration | Not confirmed | The motor takes commands |
-| Sleep | Off | Suspend works and wakes cleanly in tests, but no battery gain has been measured and the chip does not reach its deepest state. Denial's default, sleep off, stays |
+| Sleep | Off | Suspend works and wakes cleanly in tests, but no battery gain has been measured and the chip does not reach its deepest state. The kernel can wake for a call, an SMS or a charger (`kernel-patches/0039`-`0043` and the udev rule), but waking for an incoming call or SMS has not been proven. Denial's default, sleep off, stays |
 | Battery life | Partly tested | About 50-110 mA with the screen off, awake |
-| NFC, GPS, video over USB-C | Not tested | |
+| NFC | Partly tested | The chip starts, polls, and survives being turned off and on. No card or tag was held to it yet. Off by default, see below. Android apps cannot use it: Droidloom has no NFC |
+| GPS, video over USB-C | Not tested | |
 
 ## Known problems
 
@@ -52,7 +53,7 @@ Found and fixed on the way:
 
 | Path | Contents |
 | --- | --- |
-| `kernel-patches/` | 38 patches for linux-perpetua, branch `perpetua/v7.4` at `0b5702555`. Apply in order: sound (`0001`-`0003`), boot and device (`0004`-`0006`), display (`0007`-`0012`), cameras (`0013`-`0023`), fingerprint (`0024`-`0028`), video (`0029`-`0036`), power (`0037`-`0038`) |
+| `kernel-patches/` | 48 patches for linux-perpetua, branch `perpetua/v7.4` at `0b5702555`. Apply in order: sound (`0001`-`0003`), boot and device (`0004`-`0006`), display (`0007`-`0012`), cameras (`0013`-`0023`), fingerprint (`0024`-`0028`), video (`0029`-`0036`), power (`0037`-`0038`), waking from sleep (`0039`-`0043`), NFC (`0044`-`0048`) |
 | `phonewave-patches/` | 8 patches for phonewave `main` at `193ee39`: audio profile, camera sensors, fingerprint, device folder with the boot image's build script (`0001`-`0004`), VoLTE (`0005`-`0008`) |
 | `files/` | What goes on the installed system until Denial's packages have it |
 | `tools/kernel-release.sh` | Builds the kernel and lays it out for the boot image script |
@@ -115,6 +116,14 @@ These are working notes, not a tested guide.
 4. From the boot userspace's fastboot, write `userdata.img` from Denial's official mobile image to `userdata`. This erases the phone.
 5. Finish the setup on the phone, then copy the contents of `files/` to `/`, turn on `focaltech-resident.service` and restart.
 
+### NFC
+
+It is off by default, because nothing in Denial uses it yet and the chip would keep polling. `files/etc/neard/main.conf` replaces the one of the `neard` package to do that. To turn it on until the next restart:
+
+```sh
+busctl --system set-property org.neard /org/neard/nfc0 org.neard.Adapter Powered b true
+```
+
 If you try this, please open an issue with what happened.
 
 ## Credits
@@ -125,6 +134,8 @@ If you try this, please open an issue with what happened.
 - [LuCiLuna](https://github.com/LuCiLuna): why a video encode resets the phone, found on the [OnePlus 9 Pro](https://github.com/LuCiLuna/oneplus9pro-arch/issues/4), and `kernel-patches/0033`.
 - Vahiru and Akisaira, in [gaokun3-dev/linux-patches](https://github.com/gaokun3-dev/linux-patches): the video seek and close fixes, `kernel-patches/0034` and `0035`.
 - [Tesget](https://github.com/Tesget512): finding the IMS profile by its APN, `phonewave-patches/0006`, from [phonewave#143](https://github.com/denialwm/phonewave/pull/143).
+- Vladyslav Tymoshchuk and Filippo Falezza: waking for a charger, a cable, a call or an SMS, `kernel-patches/0039`-`0043`, from [linux-perpetua#250](https://github.com/denialwm/linux-perpetua/pull/250). The udev rule comes from [phonewave#93](https://github.com/denialwm/phonewave/pull/93).
+- Bronson Mathews: the ST54J NFC driver, `kernel-patches/0044` and `0045`.
 - Each imported patch keeps its author.
 - Developed by [OrangeXarot](https://github.com/OrangeXarot) with Claude Code.
 

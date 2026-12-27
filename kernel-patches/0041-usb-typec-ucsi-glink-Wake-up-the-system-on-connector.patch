@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Vladyslav Tymoshchuk <tvlad744@gmail.com>
+Date: Sun, 20 Dec 2026 01:47:06 +0500
+Subject: [PATCH 41/48] usb: typec: ucsi: glink: Wake up the system on
+ connector changes
+
+Enable wakeup on the device, so that pmic_glink reports the UCSI
+notifications as wakeup events: plugging a cable in or out brings the
+system out of suspend-to-idle. User space can change it through
+power/wakeup.
+
+Jishnu Prakash proposed the same [1], with the event reported from the
+callback, which now runs only after the system has resumed.
+
+Link: https://lore.kernel.org/all/20260722-ucsi_glink_wakeup-v2-1-b43dee56df24@oss.qualcomm.com/ [1]
+Tested-by: Joonhoe Kim <26rote@gmail.com> # Lenovo Y700 Gen 5 (TB323FU)
+Signed-off-by: Vladyslav Tymoshchuk <tvlad744@gmail.com>
+Link: https://lkml.iu.edu/2612.1/11346.html
+Signed-off-by: taygoth <taygoth@gmail.com>
+---
+ drivers/usb/typec/ucsi/ucsi_glink.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/usb/typec/ucsi/ucsi_glink.c b/drivers/usb/typec/ucsi/ucsi_glink.c
+index 856adc566..f605a241f 100644
+--- a/drivers/usb/typec/ucsi/ucsi_glink.c
++++ b/drivers/usb/typec/ucsi/ucsi_glink.c
+@@ -7,6 +7,7 @@
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/of_device.h>
++#include <linux/pm_wakeup.h>
+ #include <linux/property.h>
+ #include <linux/soc/qcom/pdr.h>
+ #include <linux/usb/typec_mux.h>
+@@ -464,6 +465,11 @@ static int pmic_glink_ucsi_probe(struct auxiliary_device *adev,
+ 		ucsi->port_orientation[port] = desc;
+ 	}
+ 
++	/* pmic_glink reports the notifications as wakeup events */
++	ret = devm_device_init_wakeup(dev);
++	if (ret)
++		return ret;
++
+ 	ucsi->client = devm_pmic_glink_client_alloc(dev, PMIC_GLINK_OWNER_USBC,
+ 						    pmic_glink_ucsi_callback,
+ 						    pmic_glink_ucsi_pdr_notify,
+-- 
+2.98.0
+

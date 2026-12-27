@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 20:00:30 +0100
+Subject: [PATCH 48/48] devices: fp5: Build the NFC driver
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ devices/fp5/kernel.config | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/devices/fp5/kernel.config b/devices/fp5/kernel.config
+index 5b78f3048..4f5c40929 100644
+--- a/devices/fp5/kernel.config
++++ b/devices/fp5/kernel.config
+@@ -39,3 +39,6 @@ CONFIG_EEPROM_AT24=m
+ # Fingerprint sensor: its SPI bus and its app belong to the secure world
+ CONFIG_TEE_FP=m
+ CONFIG_QCOM_QSEECOM_APP=m
++
++# NFC: an ST21NFC, driven as the ST54J's controller
++CONFIG_NFC_ST54J=m
+-- 
+2.98.0
+

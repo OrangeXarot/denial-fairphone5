@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 20:00:29 +0100
+Subject: [PATCH 46/48] nfc: st54j: Take an optional reference clock
+
+On the Fairphone 5 the controller runs from a clock of the PMIC, which the
+stock driver turns on. Turn it on while the device is open, if the device
+tree names one.
+
+Tested on a Fairphone 5: with the clock the controller initialises, polls,
+and goes through three off and on cycles.
+
+Signed-off-by: OrangeXarot <OrangeXarot@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../devicetree/bindings/net/nfc/st,st54j-nfc.yaml  |  5 +++++
+ drivers/nfc/st54j.c                                | 14 ++++++++++++++
+ 2 files changed, 19 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/net/nfc/st,st54j-nfc.yaml b/Documentation/devicetree/bindings/net/nfc/st,st54j-nfc.yaml
+index 663a47130..23f69b093 100644
+--- a/Documentation/devicetree/bindings/net/nfc/st,st54j-nfc.yaml
++++ b/Documentation/devicetree/bindings/net/nfc/st,st54j-nfc.yaml
+@@ -33,6 +33,11 @@ properties:
+       The controller's reset input; it is held in reset while the line is
+       inactive.
+ 
++  clocks:
++    maxItems: 1
++    description:
++      The controller's reference clock, where it has no crystal of its own.
++
+ required:
+   - compatible
+   - reg
+diff --git a/drivers/nfc/st54j.c b/drivers/nfc/st54j.c
+index 59cef5f43..3f1fb16c6 100644
+--- a/drivers/nfc/st54j.c
++++ b/drivers/nfc/st54j.c
+@@ -8,6 +8,7 @@
+  * three-byte packet header, then the payload the header announces.
+  */
+ 
++#include <linux/clk.h>
+ #include <linux/completion.h>
+ #include <linux/delay.h>
+ #include <linux/gpio/consumer.h>
+@@ -46,6 +47,8 @@ struct st54j {
+ 	struct i2c_client *client;
+ 	struct nci_dev *ndev;
+ 	struct gpio_desc *reset;
++	/* Reference clock, on boards where the host supplies it */
++	struct clk *clk;
+ 	/* NFC_MODE_SET(on) restarts the controller: its CORE_RESET_NTF */
+ 	struct completion mode_reset;
+ 	bool await_mode_reset;
+@@ -56,6 +59,11 @@ struct st54j {
+ static int st54j_open(struct nci_dev *ndev)
+ {
+ 	struct st54j *st = nci_get_drvdata(ndev);
++	int ret;
++
++	ret = clk_prepare_enable(st->clk);
++	if (ret)
++		return ret;
+ 
+ 	/*
+ 	 * Restart the controller; its boot notification is not wanted yet.
+@@ -82,6 +90,7 @@ static int st54j_close(struct nci_dev *ndev)
+ 	st->powered = false;
+ 	disable_irq(st->client->irq);
+ 	gpiod_set_value_cansleep(st->reset, 0);
++	clk_disable_unprepare(st->clk);
+ 
+ 	return 0;
+ }
+@@ -288,6 +297,11 @@ static int st54j_probe(struct i2c_client *client)
+ 		return dev_err_probe(dev, PTR_ERR(st->reset),
+ 				     "no reset GPIO\n");
+ 
++	st->clk = devm_clk_get_optional(dev, NULL);
++	if (IS_ERR(st->clk))
++		return dev_err_probe(dev, PTR_ERR(st->clk),
++				     "no reference clock\n");
++
+ 	st->ndev = nci_allocate_device(&st54j_nci_ops, ST54J_PROTOCOLS, 0, 0);
+ 	if (!st->ndev)
+ 		return -ENOMEM;
+-- 
+2.98.0
+

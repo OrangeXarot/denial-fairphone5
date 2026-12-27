@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Vladyslav Tymoshchuk <tvlad744@gmail.com>
+Date: Sun, 20 Dec 2026 01:47:37 +0500
+Subject: [PATCH 42/48] power: supply: qcom_battmgr: Allow charger changes to
+ wake up the system
+
+Most notifications of the battery manager report battery status, which
+is not worth a wakeup. Changes of the USB and wireless charger, like
+plugging one in, can be.
+
+Make the device wakeup capable, with a filter for the charger
+notifications. Leave wakeup disabled by default, it is up to user space
+through power/wakeup.
+
+Do not do this for the SC8280XP and X1E80100 variants, as their
+firmware sends no notification when a charger changes.
+
+Tested-by: Joonhoe Kim <26rote@gmail.com> # Lenovo Y700 Gen 5 (TB323FU)
+Signed-off-by: Vladyslav Tymoshchuk <tvlad744@gmail.com>
+Link: https://lkml.iu.edu/2612.1/11356.html
+[taygoth: applied by hand, the probe and include context differ in perpetua]
+Signed-off-by: taygoth <taygoth@gmail.com>
+---
+ drivers/power/supply/qcom_battmgr.c | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+index 485e8f3b7..db83bfb00 100644
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -14,6 +14,7 @@
+ #include <linux/of.h>
+ #include <linux/of_device.h>
+ #include <linux/overflow.h>
++#include <linux/pm_wakeup.h>
+ #include <linux/power_supply.h>
+ #include <linux/property.h>
+ #include <linux/reboot.h>
+@@ -3470,6 +3471,20 @@ static bool qcom_battmgr_expected(struct qcom_battmgr *battmgr,
+ 	       le32_to_cpu(resp->intval.property) == battmgr->pending_property;
+ }
+ 
++static bool qcom_battmgr_is_charger_notification(const void *data, size_t len, void *priv)
++{
++	const struct qcom_battmgr_message *msg = data;
++	unsigned int notification;
++
++	if (le32_to_cpu(msg->hdr.opcode) != BATTMGR_NOTIFICATION ||
++	    len != sizeof(msg->hdr) + sizeof(msg->notification))
++		return false;
++
++	notification = le32_to_cpu(msg->notification) & 0xff;
++
++	return notification == NOTIF_USB_PROPERTY || notification == NOTIF_WLS_PROPERTY;
++}
++
+ static void qcom_battmgr_callback(const void *data, size_t len, void *priv)
+ {
+ 	const struct pmic_glink_hdr *hdr = data;
+@@ -5448,6 +5463,13 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
+ 			return ret;
+ 	}
+ 
++	if (battmgr->variant != QCOM_BATTMGR_SC8280XP &&
++	    battmgr->variant != QCOM_BATTMGR_X1E80100) {
++		device_set_wakeup_capable(dev, true);
++		pmic_glink_client_set_wakeup_filter(battmgr->client,
++						    qcom_battmgr_is_charger_notification);
++	}
++
+ 	pmic_glink_client_register(battmgr->client);
+ 
+ 	battmgr->service_deadline = jiffies + QCOM_BATTMGR_SERVICE_WAIT;
+-- 
+2.98.0
+
