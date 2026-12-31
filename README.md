@@ -25,13 +25,14 @@ Everything below was seen on one phone, coming from the stock release `FP5.VT34.
 | Android apps | Works | Through Droidloom |
 | Sensors | Found | Accelerometer, gyroscope, magnetometer, light, proximity. Rotation and proximity not checked in use |
 | Vibration | Not confirmed | The motor takes commands |
-| Sleep | Off | Suspend works and wakes cleanly in tests, but no battery gain has been measured and the chip does not reach its deepest state. The kernel can wake for a call, an SMS or a charger (`kernel-patches/0039`-`0043` and the udev rule), but waking for an incoming call or SMS has not been proven. Denial's default, sleep off, stays |
-| Battery life | Partly tested | About 50-110 mA with the screen off, awake |
+| Sleep | Partly tested | Off by default, see [Sleep](#sleep). With the hook in `files/`, 138 of 140 sleeps through `systemctl suspend` were good, 2 were refused without harm, and the phone did not restart. The alarm clock wakes it. An incoming call woke it and rang, tried before the hook was there. Waking for an SMS is not proven, and a whole night has not been measured |
+| Battery life | Partly tested | About 77 mA with the screen off and awake, over 6.5 hours. About 46 mA asleep, in short tests only. The chip does not reach its deepest state |
 | NFC | Partly tested | The chip starts, polls, and survives being turned off and on. No card or tag was held to it yet. Off by default, see below. Android apps cannot use it: Droidloom has no NFC |
 | GPS, video over USB-C | Not tested | |
 
 ## Known problems
 
+- **The phone can restart as it goes to sleep while a Bluetooth device is linked.** Seen five times on kernel 7.4.0 with a watch, about once in 30 sleeps, with no message in the log. It did not happen in 240 sleeps with Bluetooth off, nor in 150 with Bluetooth on and nothing linked. The cause is not proven. `files/usr/lib/systemd/system-sleep/fp5-bt-sleep` works around it: it switches Bluetooth off for the time of a sleep, so a watch gets no notices while the phone sleeps.
 - **A seek in the instant after a video changes resolution** can still fail that one video. The video chip itself goes on working.
 - **Denial's `dmail` package does not have the VoLTE patches yet.** While `dmail.service.d/50-fp5-volte.conf` is there, the phone runs the patched copy and updates of the package have no effect. Delete that file to go back.
 - **Denial's `callaudio` package does not know Bluetooth headsets yet.** The same holds for it and `callaudio.service.d/50-fp5-headset.conf`.
@@ -121,6 +122,21 @@ These are working notes, not a tested guide.
 3. Write the boot image to that slot, for example `fastboot flash boot_b boot-1.img`. The bootloader gives a new image seven starts to prove itself. If they run out, the phone stays in fastboot: `fastboot --set-active=b` gives them back.
 4. From the boot userspace's fastboot, write `userdata.img` from Denial's official mobile image to `userdata`. This erases the phone.
 5. Finish the setup on the phone, then copy the contents of `files/` to `/`, turn on `focaltech-resident.service` and restart.
+
+### Sleep
+
+Denial keeps sleep off by default. To try it, copy the hook first (it is part of `files/`), then create `/etc/systemd/sleep.conf.d/80-fp5-sleep.conf`:
+
+```ini
+[Sleep]
+AllowSuspend=yes
+MemorySleepMode=s2idle
+AllowHibernation=no
+AllowSuspendThenHibernate=no
+AllowHybridSleep=no
+```
+
+If the phone restarts while it sleeps, it waits for its PIN and takes no calls until then. Delete the file to turn sleep off again. The phone does not sleep while a computer is connected over USB.
 
 ### NFC
 

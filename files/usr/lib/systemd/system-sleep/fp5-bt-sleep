@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Fairphone 5: switch Bluetooth off for the time of a sleep.
+# With a Bluetooth device linked, the phone now and then restarted as it went to
+# sleep. It never did with Bluetooth off. The kernel drops every link at a sleep
+# anyway. systemd-sleep runs this as root. Remove it once the kernel is fixed.
+mark=/run/fp5-bt-sleep
+port=/sys/bus/platform/devices/99c000.serial
+soft=$(cat /sys/class/bluetooth/hci0/rfkill*/soft 2>/dev/null)
+case "$1" in
+pre)
+  [ "$soft" = 0 ] || exit 0          # the user had it off: leave it so
+  : > "$mark"
+  rfkill block bluetooth
+  n=0                                # its serial port must be off before the kernel sleeps
+  while [ $n -lt 20 ] && [ "$(cat $port/power/runtime_status)" != suspended ]; do sleep 0.1; n=$((n+1)); done
+  ;;
+post)
+  [ -e "$mark" ] || exit 0
+  rm -f "$mark"
+  rfkill unblock bluetooth
+  ;;
+esac
+exit 0
